@@ -213,6 +213,7 @@ function projectEl(p) {
     ${p.needs_me > 0 ? `<span class="proj__needs" title="${p.needs_me} worker(s) waiting on you">❓${p.needs_me}</span>` : ""}
     <button class="proj__menu" title="Edit" aria-label="Edit">⋯</button>
   `;
+  setRunningBadge(a, runningWorkers(p.id));
   a.addEventListener("click", (e) => {
     if (e.target.closest(".proj__menu")) {
       e.preventDefault();
@@ -227,6 +228,31 @@ function projectEl(p) {
     renderSidebar();
   });
   return a;
+}
+
+function runningWorkers(projectId) {
+  const by = agentsData && agentsData.counts && agentsData.counts.workers_by_project;
+  return (by && by[projectId]) || 0;
+}
+
+// The "● n" pill of workers running for a project; also shown, as a corner
+// badge on the mark, when the sidebar is collapsed.
+function setRunningBadge(row, n) {
+  let el = row.querySelector(".proj__running");
+  if (n <= 0) { if (el) el.remove(); return; }
+  if (!el) {
+    el = document.createElement("span");
+    el.className = "proj__running";
+    row.insertBefore(el, row.querySelector(".proj__count"));
+  }
+  const label = `${n} worker${n === 1 ? "" : "s"} running`;
+  el.title = label;
+  el.setAttribute("aria-label", label);
+  el.innerHTML = `<span class="proj__running-dot" aria-hidden="true"></span>${n}`;
+}
+
+function updateRunningBadges() {
+  $$("#sidebar .proj[data-proj]").forEach((row) => setRunningBadge(row, runningWorkers(row.dataset.proj)));
 }
 
 // ----------------------------------------------------------- Board render
@@ -1469,6 +1495,7 @@ async function loadAgents() {
     agentsData = await api("GET", "/api/agents");
   } catch { return; }
   renderAgentsButton(agentsData);
+  updateRunningBadges();
   if (!$("#agents-modal").hidden) renderAgentsPanel(agentsData);
 }
 

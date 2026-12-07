@@ -4,6 +4,11 @@
 
 ### Added
 
+- **Running workers in the sidebar.** Each project row shows a small
+  "● N" pill with how many workers are running for it (the same workers the
+  Agents panel lists); with the sidebar collapsed, the count sits on the
+  project's mark. It updates with the Agents button. `GET /api/agents` gains
+  `counts.workers_by_project` (project id → running workers).
 - **Images on cards.** Paste a screenshot (Cmd/Ctrl+V) into an open card or
   the New task dialog, drop image files on it, or use "Add image". Cards show
   thumbnails (click for full size, x twice to remove) and the board shows an
