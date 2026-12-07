@@ -24,6 +24,14 @@
   `KANBAN_MERGE_METHOD` when the repository allows it, else the first of
   merge commit / squash that it does allow; a rebase-only repository blocks
   before the review instead of after it.
+- **The header fits narrow windows.** Below about 1600 px the header ran past
+  the right edge, so "+ Task", Refresh, Snapshot and, at 1024 px, the icon
+  buttons were off-screen. It now wraps: title and actions on the first row,
+  search, filters and Auto-merge on a second (sized from the room beside the
+  sidebar, open or collapsed). On phones the search gets its own row, the
+  filter chips scroll sideways instead of disappearing, and the action
+  buttons wrap. The collapsed sidebar no longer clips its toggle, and a
+  phone-width column fits on screen. Wide windows keep the one-row header.
 
 ## 0.2.0 — 2026-09-25
 
