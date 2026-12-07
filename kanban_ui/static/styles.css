@@ -1750,6 +1750,7 @@ input.field--error {
 .proj__auto { font-size: 11px; line-height: 1; flex-shrink: 0; }
 .sidebar.is-collapsed .proj__auto { display: none; }
 .proj__prio { font-size: 10px; line-height: 1; flex-shrink: 0; color: var(--red); }
+.proj__prio--low { color: var(--muted); }
 .sidebar.is-collapsed .proj__prio { display: none; }
 .review-row { display: flex; align-items: center; gap: 10px; }
 .review-row .btn:disabled { opacity: .5; cursor: not-allowed; }

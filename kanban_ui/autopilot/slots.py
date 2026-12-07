@@ -2,8 +2,8 @@
 
   kanban projects [--json]                every active board project: board id, slug, repo, super.engineering
                                           project id, target branch, Approved count, running workers
-  kanban queue [--json]                   every Approved card in pick order: high-priority projects
-                                          first, then card priority, then oldest
+  kanban queue [--json]                   every Approved card in pick order: project priority
+                                          (high > normal > low), then card priority, then oldest
   kanban status                           running workers per project and in total
   kanban claim   <slug> <card>            take a worker slot: exit 0 ok, exit 3 no slot (cap reached)
   kanban set     <slug> <card> k=v ...    update a claimed card (worktree, label, pr, ...)
@@ -13,7 +13,8 @@
 Caps come from the board (Settings, per-project overrides), falling back to built-in defaults
 (4 total, 2 per project) when the board is down. A high-priority project with Approved cards and no
 worker running holds one slot of the total: `claim` refuses that slot to every other project, except
-another high-priority project with no worker running. State: <state_dir>/<slug>-main-agent-state.json,
+another high-priority project with no worker running; normal and low projects only change the order.
+State: <state_dir>/<slug>-main-agent-state.json,
   {"T-012": {"label", "worktree", "started", "state": "running|done|blocked|cancelled", ...}}
 Every write holds one file lock, so the caps hold across projects and agents.
 """
@@ -39,6 +40,7 @@ SUFFIX = "-main-agent-state.json"
 # approved, so a sync reading the card in that gap would release a fresh claim.
 FINISHED = {"blocked": "blocked", "uat": "done", "done": "done", "cancelled": "done"}
 RANK = {"critical": 0, "high": 1, "normal": 2, "low": 3}
+PROJECT_RANK = {"high": 0, "normal": 1, "low": 2}
 
 
 def slugify(name):
@@ -162,33 +164,60 @@ def card_rank(c):
     return RANK.get(c.get("priority"), 2), c.get("moved_at") or ""
 
 
+def project_priority(p):
+    """A board project's priority: high | normal | low (anything else counts as normal)."""
+    return p.get("priority") if p.get("priority") in PROJECT_RANK else "normal"
+
+
+def problem(repo, se):
+    """Why the autopilot can't start a worker on this repo ("" when it can)."""
+    if not repo or not os.path.isdir(repo):
+        return "board project has no repo path"
+    if os.path.realpath(repo) not in se:
+        return "repo not registered in super.engineering"
+    return ""
+
+
 def queue():
-    """Every Approved card in pick order: high-priority projects first, then card priority, then oldest."""
-    rows = []
+    """Every Approved card in pick order: project priority (high > normal > low), then card priority,
+    then oldest. Each row carries its project's `problem`, as `projects` does."""
+    rows, se = [], None
     for p in board_projects():
-        for c in approved_cards(p["id"]):
+        cards = approved_cards(p["id"])
+        if not cards:
+            continue
+        if se is None:
+            se = se_projects()
+        prio, why = project_priority(p), problem(p.get("path") or "", se)
+        for c in cards:
             rows.append({"card": c["id"], "title": c.get("title", ""),
                          "priority": c.get("priority") or "normal", "moved_at": c.get("moved_at") or "",
                          "slug": slugify(p["name"]), "board_id": p["id"],
-                         "high_priority": bool(p.get("high_priority"))})
-    rows.sort(key=lambda r: (not r["high_priority"], *card_rank(r)))
+                         "project_priority": prio, "problem": why})
+    rows.sort(key=lambda r: (PROJECT_RANK[r["project_priority"]], *card_rank(r)))
     return rows
 
 
-def held_slots(slug, run):
-    """Slugs of the high-priority projects a claim on `slug` must leave a slot for: those with Approved
-    cards, no worker running and a repo the autopilot can start on (on disk and registered in
-    super.engineering, the same test as the `problem` of `projects`). None when `slug` is itself such
-    a project (they compete on pick order) or when the board is down."""
+def high_candidates():
+    """Slugs of the high-priority projects with Approved cards and a repo the autopilot can start on
+    (the same test as the `problem` of `projects`). Reads the board and super.engineering, so `claim`
+    calls it before it takes the slot lock; [] when the board is down."""
     try:
-        waiting = [(s, p["path"]) for p in board_projects()
-                   if p.get("high_priority") and not run.get(s := slugify(p["name"]))
-                   and os.path.isdir(p.get("path") or "") and approved_cards(p["id"])]
+        found = [(slugify(p["name"]), p["path"]) for p in board_projects()
+                 if project_priority(p) == "high" and os.path.isdir(p.get("path") or "")
+                 and approved_cards(p["id"])]
     except Exception as e:
         print(f"kanban: high-priority projects unavailable ({e}), no slot held", file=sys.stderr)
         return []
-    se = se_projects() if waiting else {}
-    waiting = [s for s, path in waiting if os.path.realpath(path) in se]
+    se = se_projects() if found else {}
+    return [s for s, path in found if os.path.realpath(path) in se]
+
+
+def held_slots(slug, run, candidates):
+    """Slugs of the high-priority projects a claim on `slug` must leave a slot for: the `candidates`
+    (see high_candidates) with no worker running in `run`. None when `slug` is itself such a project
+    (they compete on pick order). No I/O: safe under the slot lock."""
+    waiting = [s for s in candidates if not run.get(s)]
     return [] if slug in waiting else waiting
 
 
@@ -232,21 +261,16 @@ def projects(proj_caps, default_cap):
     for p in board_projects():
         slug = slugify(p["name"])
         repo = p.get("path") or ""
-        high = bool(p.get("high_priority"))
+        prio = project_priority(p)
         approved = approved_cards(p["id"])
-        best = (not high, *min((card_rank(c) for c in approved), default=(9, "")))
-        problem = ""
-        if not repo or not os.path.isdir(repo):
-            problem = "board project has no repo path"
-        elif os.path.realpath(repo) not in se:
-            problem = "repo not registered in super.engineering"
+        best = (PROJECT_RANK[prio], *min((card_rank(c) for c in approved), default=(9, "")))
         rows.append({
             "board_id": p["id"], "name": p["name"], "slug": slug, "repo": repo,
             "se_project": se.get(os.path.realpath(repo), "") if repo else "",
             "target": target_branch(repo) if repo and os.path.isdir(repo) else "",
             "approved": len(approved), "running": len(run.get(slug, [])),
-            "cap": proj_caps.get(slug, default_cap), "high_priority": high,
-            "problem": problem, "_rank": best,
+            "cap": proj_caps.get(slug, default_cap), "project_priority": prio,
+            "problem": problem(repo, se), "_rank": best,
         })
     rows.sort(key=lambda r: r["_rank"])
     for r in rows:
@@ -264,6 +288,11 @@ def summary(proj_caps=None, default_cap=None, total_cap=None):
             "max_workers_per_project": default_cap, "free": max(0, total_cap - total)}
 
 
+def _mark(r):
+    """HIGH / LOW before a row's text; nothing for a normal project."""
+    return "" if r["project_priority"] == "normal" else r["project_priority"].upper() + " "
+
+
 def main(argv):
     if len(argv) < 2 or argv[1] in ("-h", "--help"):
         print(__doc__)
@@ -278,7 +307,7 @@ def main(argv):
             print(json.dumps(info, indent=2))
         else:
             for r in rows:
-                print(f"{r['slug']:<14} {'HIGH ' if r['high_priority'] else ''}board={r['board_id']:<12} "
+                print(f"{r['slug']:<14} {_mark(r)}board={r['board_id']:<12} "
                       f"approved={r['approved']:<3} running={r['running']}/{r['cap']} "
                       f"target={r['target'] or '-':<7} se={r['se_project'] or '-'}  {r['repo']}"
                       + (f"  !! {r['problem']}" if r["problem"] else ""))
@@ -291,11 +320,14 @@ def main(argv):
             print(json.dumps({"queue": rows}, indent=2))
         else:
             for r in rows:
-                print(f"{r['slug']:<14} {r['card']:<7} {r['priority']:<8} {'HIGH ' if r['high_priority'] else ''}{r['title']}")
+                print(f"{r['slug']:<14} {r['card']:<7} {r['priority']:<8} {_mark(r)}{r['title']}"
+                      + (f"  !! {r['problem']}" if r["problem"] else ""))
             if not rows:
                 print("no Approved cards")
         return 0
 
+    # The board and super.engineering are read before the lock, so a slow board never holds it.
+    candidates = high_candidates() if cmd == "claim" and os.environ.get("KANBAN_LEGACY") != "1" else []
     with locked():
         if cmd == "status":
             c = counts()
@@ -328,7 +360,7 @@ def main(argv):
             if mine >= proj_cap:
                 print(f"no slot: {mine}/{proj_cap} workers running on {slug}")
                 return 3
-            held = held_slots(slug, c)
+            held = held_slots(slug, c, candidates)
             if total + len(held) >= total_cap:
                 print(f"no slot: {total}/{total_cap} workers running, the rest held for high-priority "
                       f"project(s) {', '.join(held)}")

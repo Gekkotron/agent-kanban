@@ -23,12 +23,15 @@
   database (`KANBAN_ATTACHMENTS_DIR` to move them); `GET /api/tasks/{id}` and
   MCP `kanban_get` list each image's file path so agents can open it. New
   endpoints: `POST/GET/DELETE /api/tasks/{id}/attachments[/{aid}]`.
-- **High-priority projects.** A "High priority" switch in the project dialog
-  (`high_priority` on `PATCH /api/projects/{id}`, ▲ in the sidebar). The
-  autopilot picks a high-priority project's Approved cards before any other
-  project's, and while one has cards waiting and no worker running, `kanban
-  claim` holds one slot of the total for it. Running workers are never stopped.
-  New `kanban queue` lists every Approved card in pick order.
+- **Project priority.** A Priority select in the project dialog: High, Normal
+  (the default) or Low (`priority` on `PATCH /api/projects/{id}`; ▲ marks High
+  and ▼ marks Low in the sidebar). The autopilot picks High projects' Approved
+  cards first and Low projects' last, then by card priority, then oldest. While
+  a High project has cards waiting and no worker running, `kanban claim` holds
+  one slot of the total for it; Normal and Low only change the order. Running
+  workers are never stopped. New `kanban queue` lists every Approved card in
+  pick order, with the project's `problem` when it can't take work. Databases
+  that had the earlier on/off "High priority" switch turned on come out as High.
 - **Live updates.** The board, the sidebar badges and an open card now update
   as changes happen, over a push-only WebSocket (`/ws`) that carries "what
   changed" and nothing else; the page reloads through the REST API. A small
