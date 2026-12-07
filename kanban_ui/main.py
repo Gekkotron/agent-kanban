@@ -491,9 +491,10 @@ async def update_settings(req: SettingsUpdate) -> dict[str, Any]:
     _store.update_settings(**values)
     if "max_reviewers" in values:
         apply_review_limit(_store)
-    if values.get("autopilot_enabled") and not was_on and _autopilot is not None:
-        _autopilot.wake()
-    if "autopilot_enabled" in values and bool(values["autopilot_enabled"]) != was_on:
+    turned_on = bool(values.get("autopilot_enabled")) and not was_on
+    if turned_on and _autopilot is not None:
+        _autopilot.wake()  # publishes "autopilot" itself
+    elif "autopilot_enabled" in values and bool(values["autopilot_enabled"]) != was_on:
         live.publish({"type": "autopilot"})
     return _settings_public()
 
@@ -1032,6 +1033,10 @@ def add_link(task_id: str, req: LinkRequest) -> dict[str, Any]:
         raise HTTPException(404, f"task {task_id} not found")
     except ValueError as e:
         raise HTTPException(400, str(e))
+    task = _store.get_task(task_id, history_limit=0)
+    if added and task is not None:
+        live.publish({"type": "task", "id": task_id,
+                      "project_id": task.project_id, "action": "link"})
     return {"ok": True, "added": added}
 
 

@@ -30,8 +30,8 @@ import os
 from typing import Any
 
 from kanban_store import Store
-from kanban_ui import live
 from kanban_store.store import TaskHistory
+from kanban_ui import live
 
 from .rules import emit_rule_event
 from .webhooks import emit_event
@@ -101,6 +101,7 @@ class EventFeed:
         done = 0
         quiet = _quiet_actors()
         self._project_ids = {}  # task id -> project id, valid for this batch only
+        pending: dict[str, str] = {}  # task id -> last action, one live message each
         while done < max_rows:
             rows = self.store.history_since(self.cursor, limit=min(200, max_rows - done))
             if not rows:
@@ -108,29 +109,31 @@ class EventFeed:
             for row in rows:
                 self.cursor = row.id
                 done += 1
-                self._publish_live(row)
+                pending[row.task_id] = row.action
                 try:
                     await self._dispatch(row, quiet)
                 except Exception as e:  # noqa: BLE001 — one bad row must not stop the feed
                     log.exception("event feed: row %s failed", row.id)
                     _status["last_errors"].insert(0, {"history_id": row.id, "error": str(e)})
                     _status["last_errors"] = _status["last_errors"][:10]
+        for task_id, action in pending.items():
+            self._publish_live(task_id, action)
         _status["cursor"] = self.cursor
         return done
 
-    def _publish_live(self, row: TaskHistory) -> None:
+    def _publish_live(self, task_id: str, action: str) -> None:
         if live.client_count() == 0:
             return
         try:
-            if row.task_id not in self._project_ids:
-                task = self.store.get_task(row.task_id, history_limit=0)
-                self._project_ids[row.task_id] = task.project_id if task else None
-            project_id = self._project_ids[row.task_id]
+            if task_id not in self._project_ids:
+                task = self.store.get_task(task_id, history_limit=0)
+                self._project_ids[task_id] = task.project_id if task else None
+            project_id = self._project_ids[task_id]
             if project_id is not None:
-                live.publish({"type": "task", "id": row.task_id,
-                              "project_id": project_id, "action": row.action})
+                live.publish({"type": "task", "id": task_id,
+                              "project_id": project_id, "action": action})
         except Exception:  # noqa: BLE001 — live updates must not stop the feed
-            log.debug("live publish for history row %s failed", row.id, exc_info=True)
+            log.debug("live publish for task %s failed", task_id, exc_info=True)
 
     async def _dispatch(self, row: TaskHistory, quiet: set[str]) -> None:
         event = EVENT_FOR_ACTION.get(row.action)

@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 from typing import Any
+from urllib.parse import urlsplit
 
 from fastapi import WebSocket
 
@@ -83,8 +85,23 @@ async def _writer(ws: WebSocket, q: asyncio.Queue) -> None:
         _drop(ws)
 
 
+def _origin_allowed(ws: WebSocket) -> bool:
+    """No Origin (non-browser client), same host as the request, or a configured CORS origin."""
+    origin = ws.headers.get("origin")
+    if not origin:
+        return True
+    host = (ws.headers.get("host") or "").lower()
+    if host and urlsplit(origin).netloc.lower() == host:
+        return True
+    allowed = [o.strip().rstrip("/") for o in os.environ.get("KANBAN_CORS_ORIGINS", "").split(",")]
+    return origin.rstrip("/") in [o for o in allowed if o]
+
+
 async def register(ws: WebSocket) -> None:
     """Accept ``ws``, greet it, and hold it until it closes."""
+    if not _origin_allowed(ws):
+        await ws.close(code=1008)
+        return
     await ws.accept()
     q: asyncio.Queue = asyncio.Queue(maxsize=QUEUE_MAX)
     try:

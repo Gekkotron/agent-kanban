@@ -62,8 +62,8 @@ from pathlib import Path
 from typing import Any
 
 from kanban_store import Store, STATUSES
-from kanban_ui import live
 from kanban_store.store import RESOLVED_STATUSES
+from kanban_ui import live
 
 log = logging.getLogger("kanban.automation.rules")
 

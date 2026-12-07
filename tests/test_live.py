@@ -171,7 +171,7 @@ def test_feed_skips_lookups_without_clients(monkeypatch):
     real = store.get_task
     monkeypatch.setattr(store, "get_task", lambda *a, **k: calls.append(a) or real(*a, **k))
     assert live.client_count() == 0
-    feed._publish_live(row)
+    feed._publish_live(row.task_id, row.action)
     assert calls == []
 
 
@@ -201,3 +201,44 @@ def test_stalled_client_is_dropped(client, monkeypatch):
             assert live.client_count() == before + 1
             live.publish({"type": "project", "id": "x"})
             _wait_for(good, lambda m: m == {"type": "project", "id": "x"})
+
+
+def test_foreign_origin_is_rejected(client):
+    from starlette.websockets import WebSocketDisconnect
+    before = live.client_count()
+    with pytest.raises(WebSocketDisconnect):
+        with client.websocket_connect("/ws", headers={"origin": "https://evil.example"}):
+            pass
+    assert live.client_count() == before
+
+
+def test_same_host_origin_is_accepted(client):
+    with client.websocket_connect("/ws", headers={"origin": "http://testserver"}) as sock:
+        assert sock.receive_json() == {"type": "hello"}
+
+
+def test_configured_cors_origin_is_accepted(client, monkeypatch):
+    monkeypatch.setenv("KANBAN_CORS_ORIGINS", "https://web.example, https://other.example")
+    with client.websocket_connect("/ws", headers={"origin": "https://web.example"}) as sock:
+        assert sock.receive_json() == {"type": "hello"}
+
+
+def test_link_add_is_published(client, ws):
+    t = _card()
+    r = client.post(f"/api/tasks/{t.id}/links", json={"type": "pr", "value": "https://github.com/o/r/pull/9"})
+    assert r.status_code == 201, r.text
+    m = _wait_for(ws, lambda m: m.get("type") == "task" and m["id"] == t.id and m["action"] == "link")
+    assert m["project_id"] == "lv"
+
+
+def test_feed_burst_keeps_client_connected(client, ws):
+    from kanban_ui.automation.events import EventFeed
+    tasks = [_card() for _ in range(5)]
+    feed = EventFeed(main._store)
+    for i in range(250):
+        main._store.add_comment(tasks[i % 5].id, f"c{i}", actor="someone")
+    before = live.client_count()
+    assert asyncio.run(feed.dispatch_pending()) >= 250
+    for t in tasks:
+        _wait_for(ws, lambda m, t=t: m.get("type") == "task" and m["id"] == t.id)
+    assert live.client_count() == before
