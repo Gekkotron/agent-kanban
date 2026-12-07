@@ -19,7 +19,8 @@ to give a project its own worker cap.
 
 - A per-project review limit (the review limit is one board-wide number).
 - The board launching or stopping workers itself. It stores the caps; the autopilot enforces them.
-- Stopping running workers or reviews when a limit is lowered: they finish, new ones wait.
+- Cancelling anything when a limit is lowered (confirmed by the user): running workers and reviews
+  keep going to the end; the lower limit only holds back new ones until the count drops below it.
 
 ## Approaches
 
