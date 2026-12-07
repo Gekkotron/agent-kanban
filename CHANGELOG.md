@@ -82,6 +82,12 @@
 
 ### Fixed
 
+- **`make update` waits up to 60 s for the board.** It gave up after 10 s,
+  so a board that took 20 s to load was reported as failed although the
+  restart worked, with a "Failed to connect" line for every try. It now
+  prints one "Waiting for the board…" line with a dot every 2 s, and the wait
+  is set by `KANBAN_UPDATE_WAIT` (seconds). When the wait runs out it still
+  exits 1 and points to the log.
 - **Review fix rounds push on repos with a pre-push hook.** The review runner's
   checkout had no dependencies, so a hook that runs tsc, lint or tests failed
   (`npx tsc` even fetched an unrelated package) and the card went to Blocked.
