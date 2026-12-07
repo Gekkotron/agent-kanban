@@ -18,6 +18,8 @@ class FakeSe:
         self.opened.append((worktree, label, prompt))
 
     def send(self, worktree, label, prompt):
+        if isinstance(self.send_error, Exception):
+            raise self.send_error
         if self.send_error:
             raise RuntimeError(self.send_error)
         self.sent.append((worktree, label, prompt))
@@ -65,6 +67,14 @@ def test_tick_sends_when_idle():
 def test_tick_send_failure():
     r, _ = go(FakeSe(state="idle", send_error="boom"), summ(approved=1))
     assert r == "send failed: boom"
+
+
+def test_tick_prompt_pending_is_a_status_not_an_error():
+    se = FakeSe(state="idle", send_error=tick.SeError("se agent send failed (4): prompt_pending: x",
+                                                       ("prompt_pending",)))
+    r, notes = go(se, summ(approved=1))
+    assert r == "skip: kanban-main has a prompt waiting, press Enter in its tab"
+    assert notes == ["Press Enter in the kanban-main tab: a prompt is waiting there."]
 
 
 def test_tick_skips_busy_agent():
@@ -165,3 +175,30 @@ def test_tick_prompts_substitute_root_and_board(monkeypatch, tmp_path):
     go(se2, summ(approved=1))
     tick_msg = se2.sent[0][2]
     assert str(tmp_path) in tick_msg and "{root}" not in tick_msg
+
+
+def test_se_failure_reads_json_errors(monkeypatch):
+    answer = {"kind": "agent_send", "response": {"targets": [
+        {"ok": False, "target": {"kind": "id", "stable_target_id": "terminal:" + "f" * 36},
+         "error": {"code": "prompt_pending", "message": "the previous prompt has not started yet"}}]}}
+    monkeypatch.setattr(subprocess, "run", lambda argv, **kw: subprocess.CompletedProcess(
+        argv, 4, json.dumps(answer), ""))
+    try:
+        tick.TickSe().send("/r", "kanban-main", "tock")
+    except tick.SeError as e:
+        assert e.codes == ("prompt_pending",)
+        assert str(e) == "se agent send failed (4): prompt_pending: the previous prompt has not started yet"
+    else:
+        raise AssertionError
+
+
+def test_se_failure_top_level_error(monkeypatch):
+    answer = {"error": {"code": "not_found", "message": "no such worktree"}}
+    monkeypatch.setattr(subprocess, "run", lambda argv, **kw: subprocess.CompletedProcess(
+        argv, 2, "", json.dumps(answer)))
+    try:
+        tick.TickSe().agent_state("/r", "kanban-main")
+    except tick.SeError as e:
+        assert e.codes == ("not_found",) and "not_found: no such worktree" in str(e)
+    else:
+        raise AssertionError
