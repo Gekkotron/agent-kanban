@@ -2020,6 +2020,9 @@ input.field--error {
 
 /* ---- Rail groups ---- */
 .td__group { border-top: 1px solid var(--card-line); padding-top: 16px; }
+/* Approve heads the rail: a divider above it separates nothing, and at narrow
+   widths it doubled the rail's own top border. */
+.td__group--approve { border-top: 0; padding-top: 0; }
 .td__group[hidden] { display: none; }
 .td__group .review-row { flex-wrap: wrap; }
 

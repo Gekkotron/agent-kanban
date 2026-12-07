@@ -334,7 +334,7 @@ function render(board) {
   root.scrollLeft = scrollLeft;
   restoreColumnScroll(colScroll);
   // stats
-  renderStats(visible, total);
+  renderTaskCount(visible, total);
 }
 
 // render() rebuilds every column, so each new list would start at the top.
@@ -372,7 +372,7 @@ function restoreColumnScroll(saved) {
   }
 }
 
-function renderStats(visible, total) {
+function renderTaskCount(visible, total) {
   const filterLabel = (state.search || state.filters.size > 0)
     ? `${visible} / ${total}` : `${total}`;
   const el = $("#stats");
@@ -557,7 +557,7 @@ function applyFilters() {
       }
     }
   }
-  renderStats(visible, total);
+  renderTaskCount(visible, total);
 }
 
 // ----------------------------------------------------------- Collapsed columns
@@ -671,14 +671,54 @@ async function handleDrop(evt) {
 
 const HISTORY_LIMIT = 200;
 
+// Every dialog fetch is numbered. Live updates close together start fetches
+// whose answers can land out of order: an answer older than the one on screen,
+// or older than a later open, is dropped instead of drawing a stale card.
+let taskFetchSeq = 0;
+let taskOpenSeq = 0;   // the latest openTaskModal
+let taskShownSeq = 0;  // the fetch whose answer the dialog shows
+
+// Each live section's data as last drawn: a refresh that brings nothing new
+// leaves the section's DOM alone (text selection, hover, an armed Remove kept).
+let taskPainted = {};
+
+function paintSection(name, data, paint) {
+  const key = JSON.stringify(data);
+  if (taskPainted[name] === key) return;
+  taskPainted[name] = key;
+  paint();
+}
+
+function paintImages(t) {
+  const busy = state.uploading.get(t.id) || 0;
+  paintSection("images", [t.attachments, busy], () => renderImages(t.attachments));
+}
+
+function paintTaskSections(t) {
+  paintSection("links", t.links, () => renderLinks(t.links));
+  paintImages(t);
+  const w = t.worker;
+  const a = t.agent;
+  // The worker rows show "N min ago" and a stale flag: both count as data.
+  const clock = [w && w.started ? elapsedLong(w.started) : null, a && a.updated_at ? agentStale(a) : null];
+  paintSection("worker", [a, w, clock], () => renderWorker(a, w));
+  paintSection("history", [t.history, t.history_total], () => renderHistory(t.history, t.history_total));
+  renderApprove(t);
+  renderReview(t);
+}
+
 async function openTaskModal(taskId) {
+  const seq = ++taskFetchSeq;
+  taskOpenSeq = seq;
   let t;
   try {
     t = await api("GET", `/api/tasks/${encodeURIComponent(taskId)}?history_limit=${HISTORY_LIMIT}`);
   } catch (e) {
-    toast(`Failed to load ${taskId}`, "err");
+    if (seq === taskOpenSeq) toast(`Failed to load ${taskId}`, "err");
     return;
   }
+  if (seq !== taskOpenSeq) return;
+  taskShownSeq = seq;
   state.modalTask = t;
   $("#modal").dataset.taskId = t.id;
   $("#m-id").textContent = t.id;
@@ -694,12 +734,8 @@ async function openTaskModal(taskId) {
   $("#m-acceptance").value = t.acceptance || "";
   $("#m-blocker").value = t.external_blocker || "";
   $("#btn-archive-task").textContent = t.archived_at ? "Unarchive" : "Archive";
-  renderLinks(t.links);
-  renderImages(t.attachments);
-  renderApprove(t);
-  renderWorker(t.agent, t.worker);
-  renderReview(t);
-  renderHistory(t.history, t.history_total);
+  taskPainted = {};
+  paintTaskSections(t);
   $("#m-comment").value = "";
   syncModalPriority();
   $("#modal").hidden = false;
@@ -713,13 +749,16 @@ async function openTaskModal(taskId) {
 // editing (title, description, ..., the comment box) are left untouched, and the
 // panel's scroll position is kept. A failed fetch (e.g. 404) leaves the modal as is.
 async function reloadOpenTask(id) {
+  const seq = ++taskFetchSeq;
   let t;
   try {
     t = await api("GET", `/api/tasks/${encodeURIComponent(id)}?history_limit=${HISTORY_LIMIT}`);
   } catch {
     return;
   }
+  if (seq < taskOpenSeq || seq < taskShownSeq) return;
   if (!state.modalTask || state.modalTask.id !== id) return;
+  taskShownSeq = seq;
   const body = $(".td__body");
   const top = body.scrollTop;
   const active = document.activeElement;
@@ -730,12 +769,7 @@ async function reloadOpenTask(id) {
   $("#m-status").dataset.status = t.status;
   $("#m-archived").hidden = !t.archived_at;
   $("#btn-archive-task").textContent = t.archived_at ? "Unarchive" : "Archive";
-  renderLinks(t.links);
-  renderImages(t.attachments);
-  renderApprove(t);
-  renderWorker(t.agent, t.worker);
-  renderReview(t);
-  renderHistory(t.history, t.history_total);
+  paintTaskSections(t);
   body.scrollTop = top;
   if (active && active !== document.activeElement && document.contains(active)) {
     active.focus({ preventScroll: true });
@@ -1061,7 +1095,7 @@ async function attachImages(files, { pasted = false } = {}) {
     return;
   }
   state.uploading.set(taskId, (state.uploading.get(taskId) || 0) + files.length);
-  renderImages(state.modalTask && state.modalTask.attachments);
+  if (state.modalTask && state.modalTask.id === taskId) paintImages(state.modalTask);
   for (const f of files) {
     const name = pasted ? pastedName(f) : f.name;
     try {
@@ -2158,17 +2192,30 @@ const statsView = {
   metric: "cards_done",
   project: "",
   data: null,
+  failed: false,   // the last load failed: show the error, not "Loading…"
+  seq: 0,          // numbers each load; only the latest one's answer is drawn
+  options: null,   // the project list and body last drawn, to skip a redraw
+  html: null,      // that changes nothing (an open dropdown and focus are kept)
   timer: null,
 };
 
 async function loadStats() {
+  const seq = ++statsView.seq;
   const q = new URLSearchParams({ tz: STATS_TZ });
   if (statsView.project) q.set("project", statsView.project);
+  let data = null;
   try {
-    statsView.data = await api("GET", `/api/stats?${q}`);
+    data = await api("GET", `/api/stats?${q}`);
   } catch {
+    if (seq !== statsView.seq) return;
     statsView.data = null;
+    statsView.failed = true;
+    if (!$("#stats-modal").hidden) renderStats();
+    return;
   }
+  if (seq !== statsView.seq) return;
+  statsView.data = data;
+  statsView.failed = false;
   if (!$("#stats-modal").hidden) renderStats();
 }
 
@@ -2236,13 +2283,18 @@ function renderStats() {
   });
   const sel = $("#stats-project");
   const projects = (state.projects || []).filter((p) => !p.archived || p.id === statsView.project);
-  sel.innerHTML = `<option value="">All projects</option>`
+  const options = `<option value="">All projects</option>`
     + projects.map((p) => `<option value="${escapeHTML(p.id)}">${escapeHTML(p.name)}</option>`).join("");
-  sel.value = statsView.project;
-  const body = $("#stats-body");
+  if (statsView.options !== options) {
+    statsView.options = options;
+    sel.innerHTML = options;
+  }
+  if (sel.value !== statsView.project) sel.value = statsView.project;
   const d = statsView.data;
   if (!d) {
-    body.innerHTML = `<div class="agents__empty">Couldn't load statistics. Retrying…</div>`;
+    paintStatsBody(statsView.failed
+      ? `<div class="agents__empty">Couldn't load statistics. Retrying…</div>`
+      : `<div class="agents__empty">Loading…</div>`);
     return;
   }
   const totals = d.totals[statsView.period];
@@ -2255,11 +2307,27 @@ function renderStats() {
       <span class="stats__label">${escapeHTML(m.label)}</span></button>`;
   }).join("");
   const selNote = totals[metric.key];
-  body.innerHTML = `<div class="stats__tiles">${tiles}</div>
+  paintStatsBody(`<div class="stats__tiles">${tiles}</div>
     <p class="stats__note">${selNote.exact ? "Exact. " : "~ Estimate. "}${escapeHTML(selNote.note)}</p>
     <section class="stats__sec"><h3>${escapeHTML(metric.label)} per day, last 30 days</h3>${statsChart(d.daily, metric)}</section>
     ${statsTable(d)}
-    <p class="agents__muted stats__foot">Times in ${escapeHTML(d.tz)} · ${d.running} worker${d.running === 1 ? "" : "s"} running now</p>`;
+    <p class="agents__muted stats__foot">Times in ${escapeHTML(d.tz)} · ${d.running} worker${d.running === 1 ? "" : "s"} running now</p>`);
+}
+
+// Live events redraw the dialog about once a second: skip a redraw that
+// changes nothing, and keep focus on the same tile or row across one that does.
+function paintStatsBody(html) {
+  if (statsView.html === html) return;
+  statsView.html = html;
+  const body = $("#stats-body");
+  const a = document.activeElement;
+  const focus = a && body.contains(a)
+    ? (a.dataset.metric ? `[data-metric="${a.dataset.metric}"]`
+      : a.dataset.project ? `tr[data-project="${CSS.escape(a.dataset.project)}"]` : null)
+    : null;
+  body.innerHTML = html;
+  const again = focus && body.querySelector(focus);
+  if (again) again.focus({ preventScroll: true });
 }
 
 async function openStats() {

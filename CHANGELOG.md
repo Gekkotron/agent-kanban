@@ -96,6 +96,19 @@
 
 ### Fixed
 
+- **Card and Statistics dialogs no longer glitch on live updates (T-351).**
+  Two live updates close together could make the card dialog show the older
+  answer, e.g. a card back in Backlog with its Approve button although it was
+  already Approved; an answer older than the one on screen, or than a later
+  open, is now dropped. A refresh redraws only the sections whose data changed,
+  so text you are selecting in the activity, a hovered image and an armed
+  "Remove?" survive a worker's comment. The empty divider above Approve (doubled
+  at narrow widths) is gone. The top bar's task count, which stayed at "—",
+  works again: the Statistics dialog had reused its function name, so every
+  board refresh and search keystroke redrew the Statistics dialog instead.
+  Statistics now opens on "Loading…" rather than "Couldn't load statistics",
+  keeps an open project list and focus when the numbers have not changed, and
+  drops an older answer after a quick project switch.
 - **`make update` waits up to 60 s for the board.** It gave up after 10 s,
   so a board that took 20 s to load was reported as failed although the
   restart worked, with a "Failed to connect" line for every try. It now
