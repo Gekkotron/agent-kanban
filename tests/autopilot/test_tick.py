@@ -1,0 +1,143 @@
+import json
+import subprocess
+
+from kanban_ui.autopilot import config, tick
+
+
+class FakeSe:
+    def __init__(self, state=None, error=None, send_error=None):
+        self.state, self.error, self.send_error = state, error, send_error
+        self.opened, self.sent = [], []
+
+    def agent_state(self, worktree, label):
+        if self.error:
+            raise RuntimeError(self.error)
+        return self.state
+
+    def open_tab(self, worktree, label, prompt):
+        self.opened.append((worktree, label, prompt))
+
+    def send(self, worktree, label, prompt):
+        if self.send_error:
+            raise RuntimeError(self.send_error)
+        self.sent.append((worktree, label, prompt))
+
+
+def summ(approved=0, running=0, free=4, problem=None):
+    return lambda: {"projects": [{"slug": "a", "approved": approved, "problem": problem}],
+                    "running_total": running, "free": free}
+
+
+def go(se, summary, force=False):
+    notes = []
+    return tick.run_tick(force, se=se, summary=summary, notify=notes.append), notes
+
+
+def test_tick_nothing_to_do():
+    se = FakeSe()
+    r, _ = go(se, summ())
+    assert r == "skip: nothing to do (approved=0 running=0)"
+    assert not se.opened and not se.sent
+
+
+def test_tick_force_runs_anyway():
+    se = FakeSe(state="idle")
+    r, _ = go(se, summ(), force=True)
+    assert r.startswith("tick sent")
+    assert len(se.sent) == 1
+
+
+def test_tick_opens_missing_agent():
+    se = FakeSe(state=None)
+    r, notes = go(se, summ(approved=2))
+    assert r == "opened kanban-main (approved=2)"
+    assert se.opened == [(str(config.root()), "kanban-main", tick._read("first-message.md"))]
+    assert notes == ["Press Enter in the kanban-main tab to start it (2 approved cards)."]
+
+
+def test_tick_sends_when_idle():
+    se = FakeSe(state="idle")
+    r, _ = go(se, summ(approved=1, running=2, free=3))
+    assert r == "tick sent (approved=1 running=2 free=3)"
+    assert se.sent == [(str(config.root()), "kanban-main", tick._read("tick-message.md"))]
+
+
+def test_tick_send_failure():
+    r, _ = go(FakeSe(state="idle", send_error="boom"), summ(approved=1))
+    assert r == "send failed: boom"
+
+
+def test_tick_skips_busy_agent():
+    se = FakeSe(state="working")
+    r, _ = go(se, summ(approved=1))
+    assert r == "skip: kanban-main is working"
+    assert not se.sent and not se.opened
+
+
+def test_tick_se_unreachable():
+    r, _ = go(FakeSe(error="down"), summ(approved=1))
+    assert r == "skip: super.engineering not reachable (down)"
+
+
+def test_tick_board_unreachable():
+    def bad():
+        raise OSError("nope")
+    r, _ = go(FakeSe(), bad)
+    assert r == "skip: board not reachable (nope)"
+
+
+def test_tick_ignores_projects_with_problem():
+    r, _ = go(FakeSe(state="idle"), summ(approved=3, problem="no repo"))
+    assert r == "skip: nothing to do (approved=0 running=0)"
+
+
+def test_real_se_command_lines(monkeypatch):
+    monkeypatch.setenv("KANBAN_SE_BIN", "/x/bin/se")
+    calls = []
+    agents = {"response": {"agents": [{"label": "other", "state": "idle"},
+                                      {"label": "kanban-main", "state": ""}]}}
+
+    def fake_run(argv, **kw):
+        calls.append((argv, kw))
+        return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(agents), stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    se = tick.TickSe()
+    assert se.agent_state("/r", "kanban-main") == "unknown"
+    assert se.agent_state("/r", "missing") is None
+    se.open_tab("/r", "kanban-main", "hello")
+    se.send("/r", "kanban-main", "tock")
+    assert calls[0][0] == ["/x/bin/se", "agents", "list", "--worktree", "/r", "--output", "json"]
+    assert calls[2][0] == ["/x/bin/se", "layout", "run", "tabs", "--worktree", "/r", "--standalone",
+                           "--provider", "claude", "--label", "kanban-main", "--prefill",
+                           "--prompt", "hello", "--output", "json"]
+    assert calls[3][0] == ["/x/bin/se", "agent", "send", "--worktree", "/r", "--to", "label:kanban-main",
+                           "--prompt", "tock", "--output", "json"]
+    for _, kw in calls:
+        assert kw["env"]["PATH"] == config.subprocess_env()["PATH"]
+        assert kw["timeout"]
+
+
+def test_se_failure_raises(monkeypatch):
+    monkeypatch.setattr(subprocess, "run", lambda argv, **kw: subprocess.CompletedProcess(argv, 1, "", "bad"))
+    try:
+        tick.TickSe().agent_state("/r", "kanban-main")
+    except RuntimeError as e:
+        assert "bad" in str(e)
+    else:
+        raise AssertionError
+
+
+def test_tick_prompts_substitute_root_and_board(monkeypatch, tmp_path):
+    monkeypatch.setenv("KANBAN_AUTOPILOT_ROOT", str(tmp_path))
+    monkeypatch.setenv("KANBAN_HOST", "127.0.0.1")
+    monkeypatch.setenv("KANBAN_PORT", "4321")
+    se = FakeSe(state=None)
+    go(se, summ(approved=1))
+    first = se.opened[0][2]
+    assert str(tmp_path) in first and "http://127.0.0.1:4321" in first
+    assert "{root}" not in first and "{board}" not in first
+    se2 = FakeSe(state="idle")
+    go(se2, summ(approved=1))
+    tick_msg = se2.sent[0][2]
+    assert str(tmp_path) in tick_msg and "{root}" not in tick_msg

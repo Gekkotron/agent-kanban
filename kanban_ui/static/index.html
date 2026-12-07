@@ -290,6 +290,18 @@
           <input type="number" id="s-max-reviewers" min="1" max="20" step="1" />
           <span class="field__hint">Lowering a limit doesn't stop running agents; new ones wait until the count drops below it.</span>
         </div>
+        <div class="field" id="s-autopilot">
+          <label>Autopilot</label>
+          <label class="field__check">
+            <input type="checkbox" id="s-autopilot-enabled" />
+            Run the autopilot
+          </label>
+          <span class="field__hint">Hourly tick for the kanban-main agent and a 60 s sync of worker status to the cards. Needs super.engineering and gh. Applies immediately.</span>
+          <div id="s-autopilot-tick"><strong>Last tick:</strong> <span id="s-autopilot-tick-text">never</span></div>
+          <div id="s-autopilot-sync"><strong>Last sync:</strong> <span id="s-autopilot-sync-text">never</span></div>
+          <div id="s-autopilot-error" class="field__error" hidden></div>
+          <div><button type="button" class="btn btn--ghost" id="btn-autopilot-tick" disabled>Tick now</button></div>
+        </div>
       </div>
       <footer class="modal__foot">
         <button class="btn btn--ghost" data-close-settings>Cancel</button>

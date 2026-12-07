@@ -215,8 +215,7 @@ paths:
           content:
             application/json:
               schema:
-                additionalProperties:
-                  type: integer
+                additionalProperties: true
                 type: object
                 title: Response Get Settings Api Settings Get
     patch:
@@ -234,8 +233,7 @@ paths:
           content:
             application/json:
               schema:
-                additionalProperties:
-                  type: integer
+                additionalProperties: true
                 type: object
                 title: Response Update Settings Api Settings Patch
         '422':
@@ -244,6 +242,33 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
+  /api/autopilot/status:
+    get:
+      summary: Autopilot Status
+      operationId: autopilot_status_api_autopilot_status_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties: true
+                type: object
+                title: Response Autopilot Status Api Autopilot Status Get
+  /api/autopilot/tick:
+    post:
+      summary: Autopilot Tick
+      operationId: autopilot_tick_api_autopilot_tick_post
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties:
+                  type: string
+                type: object
+                title: Response Autopilot Tick Api Autopilot Tick Post
   /api/projects/{project_id}:
     patch:
       summary: Update Project
@@ -1453,6 +1478,11 @@ components:
             minimum: 1.0
           - type: 'null'
           title: Max Reviewers
+        autopilot_enabled:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Autopilot Enabled
       additionalProperties: false
       type: object
       title: SettingsUpdate

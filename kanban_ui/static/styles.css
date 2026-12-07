@@ -875,6 +875,13 @@ button { font: inherit; }
   color: var(--muted);
 }
 
+.field .field__check {
+  text-transform: none;
+  letter-spacing: normal;
+  font-size: 13px;
+  color: var(--text);
+}
+
 .field__hint {
   font-size: 11px;
   color: var(--muted);
@@ -1968,3 +1975,8 @@ input.field--error {
 [data-profile="horizon"] .td__status,
 [data-profile="horizon"] .td__flag { border-radius: 0; }
 [data-profile="horizon"] .modal__panel .btn--ghost { border-color: rgba(138, 79, 44, 0.32); }
+
+#s-autopilot { display: flex; flex-direction: column; gap: 6px; }
+.field__check { display: flex; align-items: center; gap: 8px; cursor: pointer; }
+.field__error { color: var(--red); font-size: 12px; word-break: break-word; }
+.field__check input { width: auto; padding: 0; }
