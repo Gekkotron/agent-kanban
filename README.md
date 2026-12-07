@@ -78,6 +78,24 @@ bash scripts/install_launchd.sh uninstall
 
 Logs: `~/Library/Logs/agent-kanban/{stdout,stderr}.log`.
 
+## Autopilot
+
+The board can run the kanban autopilot itself: an hourly tick that wakes the `kanban-main` agent, and a 60 s sync of worker status to the cards. It is **off by default**. Turn it on with **Run the autopilot** in the ⚙ Settings dialog, which also shows the last tick and sync and has a **Tick now** button. It needs super.engineering (`se`) and `gh` on the machine running the board.
+
+The slot tool lives in `scripts/kanban` (`scripts/kanban --help`). Logs go to the board's log (`kanban.autopilot`), i.e. `~/Library/Logs/agent-kanban/` under launchd.
+
+Cutover from the old launchd jobs, in this order:
+
+1. Stop and remove the old jobs:
+   ```bash
+   launchctl bootout gui/$(id -u)/com.gekkotron.kanban-main
+   launchctl bootout gui/$(id -u)/com.gekkotron.kanban-sync
+   rm ~/Library/LaunchAgents/com.gekkotron.kanban-{main,sync}.plist
+   ```
+2. Restart the board and turn **Run the autopilot** on in Settings.
+3. Close the old `kanban-main` tab, then press Enter in the new one the first tick opens in the `agent-kanban` project.
+4. Remove the `Kanban` project from super.engineering and delete the folder.
+
 ## AI agent integrations
 
 Pick the integration matching your agent:

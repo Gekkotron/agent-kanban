@@ -1,0 +1,100 @@
+"""The hourly tick: wake the kanban main agent when there is work, open it when it is missing.
+
+Port of Kanban/bin/kanban-tick.sh steps 1-2. No lock (the runner prevents overlap) and no startup wait.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import subprocess
+from collections.abc import Callable
+
+from kanban_ui.autopilot import config, slots, sync
+
+log = logging.getLogger("kanban.autopilot")
+
+
+class TickSe:
+    """super.engineering CLI calls the tick needs. Any failure raises RuntimeError."""
+
+    def _run(self, *args: str) -> str:
+        try:
+            p = subprocess.run([config.se_bin(), *args], capture_output=True, text=True,
+                               timeout=sync.TIMEOUT, env=config.subprocess_env())
+        except (OSError, subprocess.SubprocessError) as e:
+            raise RuntimeError(f"se {' '.join(args[:2])} failed: {e}") from e
+        if p.returncode != 0:
+            raise RuntimeError(f"se {' '.join(args[:2])} failed ({p.returncode}): "
+                               f"{(p.stderr or p.stdout)[:200]}")
+        return p.stdout
+
+    def agent_state(self, worktree: str, label: str) -> str | None:
+        out = self._run("agents", "list", "--worktree", worktree, "--output", "json")
+        try:
+            data = json.loads(out)
+        except ValueError as e:
+            raise RuntimeError("se gave no JSON") from e
+        agents = ((data or {}).get("response") or {}).get("agents") or []
+        for a in agents:
+            if a.get("label") == label:
+                return a.get("state") or "unknown"
+        return None
+
+    def open_tab(self, worktree: str, label: str, prompt: str) -> None:
+        self._run("layout", "run", "tabs", "--worktree", worktree, "--standalone", "--provider", "claude",
+                  "--label", label, "--prefill", "--prompt", prompt, "--output", "json")
+
+    def send(self, worktree: str, label: str, prompt: str) -> None:
+        self._run("agent", "send", "--worktree", worktree, "--to", f"label:{label}",
+                  "--prompt", prompt, "--output", "json")
+
+
+def _notify(msg: str) -> None:
+    try:
+        subprocess.run(["osascript", "-e", f'display notification "{msg}" with title "Kanban"'],
+                       capture_output=True, timeout=sync.TIMEOUT, env=config.subprocess_env())
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+def _read(name: str) -> str:
+    text = config.brief_path(name).read_text()
+    return text.replace("{root}", str(config.root())).replace("{board}", config.board_url())
+
+
+def _decide(force, se, summary, notify) -> str:
+    try:
+        info = summary()
+    except Exception as e:
+        return f"skip: board not reachable ({e})"
+    ok = [p for p in info.get("projects", []) if not p.get("problem")]
+    approved = sum(p.get("approved", 0) for p in ok)
+    running = info.get("running_total", 0)
+    free = info.get("free", 0)
+    if not force and approved == 0 and running == 0:
+        return "skip: nothing to do (approved=0 running=0)"
+    root = str(config.root())
+    try:
+        state = se.agent_state(root, config.LABEL)
+    except Exception as e:
+        return f"skip: super.engineering not reachable ({e})"
+    if state is None:
+        try:
+            se.open_tab(root, config.LABEL, _read("first-message.md"))
+        except Exception as e:
+            return f"open failed: {e}"
+        notify(f"Press Enter in the {config.LABEL} tab to start it ({approved} approved cards).")
+        return f"opened {config.LABEL} (approved={approved})"
+    if state == "idle":
+        try:
+            se.send(root, config.LABEL, _read("tick-message.md"))
+        except Exception as e:
+            return f"send failed: {e}"
+        return f"tick sent (approved={approved} running={running} free={free})"
+    return f"skip: {config.LABEL} is {state}"
+
+
+def run_tick(force: bool = False, *, se: TickSe | None = None,
+             summary: Callable[[], dict] | None = None,
+             notify: Callable[[str], None] | None = None) -> str:
+    return _decide(force, se or TickSe(), summary or slots.summary, notify or _notify)

@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Slot CLI for the kanban main agent: claim / set / release / drop / projects / status.
+set -euo pipefail
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+repo="$(dirname "$here")"
+cd "$repo"
+exec "$repo/.venv/bin/python" -m kanban_ui.autopilot "$@"

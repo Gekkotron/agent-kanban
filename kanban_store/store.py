@@ -213,6 +213,7 @@ UNSET: Any = object()
 
 SETTINGS_KEYS: tuple[str, ...] = (
     "max_workers_total", "max_workers_per_project", "max_reviewers",
+    "autopilot_enabled",
 )
 
 
@@ -230,6 +231,7 @@ def _settings_defaults() -> dict[str, int]:
         "max_workers_total": 4,
         "max_workers_per_project": 2,
         "max_reviewers": env_review_max_concurrent(),
+        "autopilot_enabled": 0,
     }
 
 

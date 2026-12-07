@@ -1106,12 +1106,77 @@ async function openSettings() {
     return;
   }
   for (const [k, sel] of Object.entries(SETTINGS_FIELDS)) $(sel).value = loadedSettings[k];
+  $("#s-autopilot-enabled").checked = !!loadedSettings.autopilot_enabled;
   $("#settings-modal").hidden = false;
   $("#s-max-total").focus();
+  refreshAutopilot();
+  stopAutopilotPoll();
+  autopilotTimer = setInterval(refreshAutopilot, 5000);
 }
 
 function closeSettings() {
+  stopAutopilotPoll();
   $("#settings-modal").hidden = true;
+}
+
+// ---- Autopilot (inside Settings) ----
+let autopilotTimer = null;
+let autopilotStatus = null;
+
+function stopAutopilotPoll() {
+  if (autopilotTimer) { clearInterval(autopilotTimer); autopilotTimer = null; }
+}
+
+function autopilotLine(part) {
+  if (!part || !part.last_at) return "never";
+  return `${localTime(part.last_at)} — ${part.last_result ?? ""}`;
+}
+
+function renderAutopilot() {
+  const st = autopilotStatus;
+  if (!st) return;
+  $("#s-autopilot-tick-text").textContent = autopilotLine(st.tick);
+  $("#s-autopilot-sync-text").textContent = autopilotLine(st.sync);
+  const errs = [st.tick && st.tick.last_error, st.sync && st.sync.last_error].filter(Boolean);
+  const el = $("#s-autopilot-error");
+  el.textContent = errs.join(" · ");
+  el.hidden = errs.length === 0;
+  $("#btn-autopilot-tick").disabled = !st.enabled || !!(st.tick && st.tick.running);
+}
+
+async function refreshAutopilot() {
+  try {
+    autopilotStatus = await api("GET", "/api/autopilot/status");
+  } catch { return; }
+  if ($("#settings-modal").hidden) return;
+  renderAutopilot();
+}
+
+async function toggleAutopilot() {
+  const box = $("#s-autopilot-enabled");
+  const want = box.checked;
+  try {
+    const s = await api("PATCH", "/api/settings", { autopilot_enabled: want });
+    if (loadedSettings) loadedSettings.autopilot_enabled = s.autopilot_enabled;
+    box.checked = !!s.autopilot_enabled;
+  } catch (e) {
+    box.checked = !want;
+    toast(httpErrorMessage(e), "err");
+    return;
+  }
+  refreshAutopilot();
+}
+
+async function tickAutopilotNow() {
+  const btn = $("#btn-autopilot-tick");
+  btn.disabled = true;
+  try {
+    const r = await api("POST", "/api/autopilot/tick");
+    toast(`Tick: ${r.result}`);
+  } catch (e) {
+    toast(httpErrorMessage(e), "err");
+  }
+  refreshAutopilot();
 }
 
 async function saveSettings() {
@@ -1595,6 +1660,8 @@ document.addEventListener("DOMContentLoaded", async () => {
   $$("[data-close-settings]").forEach((el) => el.addEventListener("click", closeSettings));
   $("#btn-settings").addEventListener("click", openSettings);
   $("#btn-save-settings").addEventListener("click", saveSettings);
+  $("#s-autopilot-enabled").addEventListener("change", toggleAutopilot);
+  $("#btn-autopilot-tick").addEventListener("click", tickAutopilotNow);
 
   // Buttons
   $("#btn-save").addEventListener("click", saveModal);

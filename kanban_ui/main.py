@@ -43,13 +43,14 @@ from typing import Annotated, Any, AsyncIterator
 from fastapi import FastAPI, Header, HTTPException, Query
 from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import AliasChoices, BaseModel, ConfigDict, Field, StrictInt
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, StrictBool, StrictInt
 
 from kanban_store import Store, STATUSES, StatusConflict, status_meta
 from kanban_store.store import DEFAULT_PROJECT_ID, LINK_TYPES, UNSET, normalize_status
 from kanban_mcp.connect import DEFAULT_ALIAS, connect as connect_mcp, detect_alias
 from kanban_mcp.policy import check_agent_may_use
 from kanban_ui import __version__
+from kanban_ui.autopilot.runner import AutopilotBusy, AutopilotOff, AutopilotRunner
 from kanban_ui.review import apply_review_limit, maybe_auto_review, review_refusal, submit_review
 from kanban_ui.automation import (
     EventFeed,
@@ -119,6 +120,7 @@ KANBAN_DATA = ROOT / "kanban_data"
 
 _store = Store()
 _feed: EventFeed | None = None
+_autopilot: AutopilotRunner | None = None
 
 
 def _kick() -> None:
@@ -145,7 +147,7 @@ def _webhooks_file() -> Path:
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     """Starts background tasks: inbox watcher + rule engine + event feed +
     webhook dispatcher."""
-    global _feed
+    global _feed, _autopilot
     KANBAN_DATA.mkdir(parents=True, exist_ok=True)
     inbox = InboxWatcher(_store, _inbox_dir())
     engine = RuleEngine(_store, _rules_file())
@@ -154,6 +156,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     inbox_task = asyncio.create_task(inbox.run(), name="inbox-watcher")
     rules_task = asyncio.create_task(engine.run(), name="rule-engine")
     feed_task = asyncio.create_task(_feed.run(), name="event-feed")
+    _autopilot = AutopilotRunner(_store)
+    autopilot_task = asyncio.create_task(_autopilot.run(), name="autopilot")
     log.info(
         "automation: db=%s inbox=%s rules=%s webhooks=%s",
         _store.db_path, _inbox_dir(), _rules_file(), _webhooks_file(),
@@ -164,8 +168,16 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         inbox.stop()
         engine.stop()
         _feed.stop()
+        _autopilot.stop()
         await asyncio.gather(inbox_task, rules_task, feed_task, return_exceptions=True)
+        try:  # bounded wait: the worker thread finishes within its own se/gh call timeouts
+            await asyncio.wait_for(autopilot_task, timeout=5)
+        except asyncio.TimeoutError:
+            log.warning("autopilot: a tick/sync was still running after 5 s at shutdown")
+        except Exception as e:  # noqa: BLE001
+            log.warning("autopilot: runner ended with %s", e)
         _feed = None
+        _autopilot = None
         await shutdown_dispatcher()
 
 
@@ -301,6 +313,7 @@ class SettingsUpdate(_Strict):
     max_workers_total: LimitInt | None = None
     max_workers_per_project: LimitInt | None = None
     max_reviewers: LimitInt | None = None
+    autopilot_enabled: StrictBool | None = None
 
 
 class ProjectArchiveRequest(BaseModel):
@@ -458,18 +471,44 @@ def create_project(req: ProjectCreate) -> dict[str, Any]:
     return p.to_public()
 
 
+def _settings_public() -> dict[str, Any]:
+    out: dict[str, Any] = dict(_store.get_settings())
+    out["autopilot_enabled"] = bool(out["autopilot_enabled"])
+    return out
+
+
 @app.get("/api/settings")
-async def get_settings() -> dict[str, int]:
-    return _store.get_settings()
+async def get_settings() -> dict[str, Any]:
+    return _settings_public()
 
 
 @app.patch("/api/settings")
-async def update_settings(req: SettingsUpdate) -> dict[str, int]:
+async def update_settings(req: SettingsUpdate) -> dict[str, Any]:
     values = {k: v for k, v in req.model_dump().items() if k in req.model_fields_set and v is not None}
-    settings = _store.update_settings(**values)
+    was_on = bool(_store.get_settings()["autopilot_enabled"])
+    _store.update_settings(**values)
     if "max_reviewers" in values:
         apply_review_limit(_store)
-    return settings
+    if values.get("autopilot_enabled") and not was_on and _autopilot is not None:
+        _autopilot.wake()
+    return _settings_public()
+
+
+@app.get("/api/autopilot/status")
+async def autopilot_status() -> dict[str, Any]:
+    if _autopilot is None:
+        raise HTTPException(503, "autopilot runner not started")
+    return _autopilot.status()
+
+
+@app.post("/api/autopilot/tick")
+async def autopilot_tick() -> dict[str, str]:
+    if _autopilot is None:
+        raise HTTPException(503, "autopilot runner not started")
+    try:
+        return {"result": await _autopilot.tick_now()}
+    except (AutopilotBusy, AutopilotOff) as e:
+        raise HTTPException(409, str(e))
 
 
 @app.patch("/api/projects/{project_id}")
@@ -1279,6 +1318,7 @@ _MCP_EXCLUDED = [
     if isinstance(r, APIRoute) and (
         r.path.startswith("/api/system/")
         or r.path == "/api/automation/pause"
+        or r.path.startswith("/api/autopilot/")
         # write files into the project directory / store a git token
         or r.path.startswith("/api/projects/{project_id}/source")
         or r.path == "/api/projects/{project_id}/connect"

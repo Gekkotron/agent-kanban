@@ -222,7 +222,8 @@ def test_update_project_auto_merge(store):
 def test_settings_defaults(store, monkeypatch):
     monkeypatch.delenv("KANBAN_REVIEW_MAX_CONCURRENT", raising=False)
     assert store.get_settings() == {
-        "max_workers_total": 4, "max_workers_per_project": 2, "max_reviewers": 1}
+        "max_workers_total": 4, "max_workers_per_project": 2, "max_reviewers": 1,
+        "autopilot_enabled": 0}
     monkeypatch.setenv("KANBAN_REVIEW_MAX_CONCURRENT", "3")
     assert store.get_settings()["max_reviewers"] == 3
 

@@ -23,6 +23,10 @@ os.environ["KANBAN_EVENTS_INTERVAL"] = "0.05"
 os.environ.pop("KANBAN_ACTOR", None)
 os.environ.pop("KANBAN_PROJECT_ID", None)
 os.environ.pop("KANBAN_REVIEW_MAX_CONCURRENT", None)
+os.environ["KANBAN_AUTOPILOT_ROOT"] = str(_TMP / "root")
+os.environ["KANBAN_SE_BIN"] = str(_TMP / "no-such-se")
+os.environ["KANBAN_PORT"] = "1"
+os.environ.pop("KANBAN_AUTOPILOT_EXCLUDE", None)
 
 from kanban_store import Store  # noqa: E402
 
