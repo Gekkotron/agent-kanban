@@ -7,7 +7,7 @@ an estimate.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import date, datetime, time, timedelta, timezone, tzinfo
+from datetime import UTC, date, datetime, time, timedelta, tzinfo
 from typing import Any
 
 METRICS = ["cards_done", "workers_started", "agent_hours", "prs_opened", "prs_merged"]
@@ -27,14 +27,14 @@ _NOTES = {
     "workers_started": ("Workers kanban-main started (worker slots are kept since 2026-12-07).",) * 2,
     "agent_hours": (
         "Worker time from slot start to release.",
-        "Some workers have no recorded end: it is taken as the card's next move to Testing, "
-        "Blocked or Done.",
+        ("Some workers have no recorded end: it is taken as the card's next move to Testing, "
+         "Blocked or Done."),
     ),
     "prs_opened": ("Cards with a PR link, dated by their first move to Testing (links carry no date).",) * 2,
     "prs_merged": (
         "PRs merged by the board's review.",
-        "Includes cards with a PR that reached Done without the board's review: merged by hand, "
-        "or possibly closed.",
+        ("Includes cards with a PR that reached Done without the board's review: merged by hand, "
+         "or possibly closed."),
     ),
 }
 # a released worker without `ended` stopped at the card's next move into one of these
@@ -48,7 +48,7 @@ def _ts(value: Any) -> datetime | None:
         t = datetime.fromisoformat(value)
     except ValueError:
         return None
-    return t if t.tzinfo else t.replace(tzinfo=timezone.utc)
+    return t if t.tzinfo else t.replace(tzinfo=UTC)
 
 
 # key -> [(time, exact)]: a key counts once in a range when any of its times falls in it

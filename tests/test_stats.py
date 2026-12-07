@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import itertools
 import json
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -11,7 +11,6 @@ from fastapi.testclient import TestClient
 
 from kanban_ui import main, stats
 
-UTC = timezone.utc
 PARIS = ZoneInfo("Europe/Paris")
 # 2026-12-07 12:00 UTC = 13:00 in Paris; Paris midnight = 2026-12-06 23:00 UTC
 NOW = datetime(2026, 12, 7, 12, 0, tzinfo=UTC)
