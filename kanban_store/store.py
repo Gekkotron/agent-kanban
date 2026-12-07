@@ -403,24 +403,39 @@ class Store:
 
     def _migrate_v12(self) -> None:
         """v11 → v12: projects.priority (high | normal | low) replaces the
-        high_priority on/off switch: a switched-on project becomes 'high', then
-        the old column is dropped."""
-        cols = {r[1] for r in self._conn.execute("PRAGMA table_info(projects)").fetchall()}
-        if "priority" not in cols:
-            self._conn.execute(
-                "ALTER TABLE projects ADD COLUMN priority TEXT NOT NULL DEFAULT 'normal'"
-            )
-            if "high_priority" in cols:
-                self._conn.execute(
-                    "UPDATE projects SET priority='high' WHERE high_priority != 0"
-                )
-        if "high_priority" in cols:
-            try:
-                self._conn.execute("ALTER TABLE projects DROP COLUMN high_priority")
-            except sqlite3.OperationalError:
-                pass  # SQLite < 3.35 has no DROP COLUMN; nothing reads the column any more
-        if self._schema_version() < 12:
-            self._conn.execute("UPDATE meta SET value='12' WHERE key='schema_version'")
+        high_priority on/off switch: a switched-on project becomes 'high'.
+
+        One IMMEDIATE transaction, with the columns and the version read inside
+        it: the board and MCP processes share the file, and a process that opens
+        it mid-migration (or after a crash between the steps) must not skip the
+        mapping. The mapping is keyed on the stored version, not on the column
+        being present, so an interrupted run is simply redone.
+
+        high_priority is left in place (nothing reads it any more): a board
+        process still running the old code writes it on every project PATCH,
+        and dropping it would turn those requests into 500s until a restart.
+        A later migration can drop it once no process writes it."""
+        self._conn.execute("BEGIN IMMEDIATE")
+        try:
+            if self._schema_version() < 12:
+                cols = {
+                    r[1]
+                    for r in self._conn.execute("PRAGMA table_info(projects)").fetchall()
+                }
+                if "priority" not in cols:
+                    self._conn.execute(
+                        "ALTER TABLE projects ADD COLUMN priority "
+                        "TEXT NOT NULL DEFAULT 'normal'"
+                    )
+                if "high_priority" in cols:
+                    self._conn.execute(
+                        "UPDATE projects SET priority='high' WHERE high_priority != 0"
+                    )
+                self._conn.execute("UPDATE meta SET value='12' WHERE key='schema_version'")
+            self._conn.execute("COMMIT")
+        except BaseException:
+            self._conn.execute("ROLLBACK")
+            raise
 
     def _migrate_v11(self) -> None:
         """v10 → v11: projects.description + projects.goal (free text, '' = not set);
@@ -736,6 +751,37 @@ class Store:
                 "SELECT COALESCE(MAX(id), 0) AS m FROM task_history"
             ).fetchone()
         return int(row["m"])
+
+    def stats_rows(self) -> dict[str, Any]:
+        """Raw facts for the statistics page (kanban_ui.stats), in insertion order.
+
+        ``moves``: (task_id, project_id, ts, to_status) of every move; ``merged``: (task_id,
+        project_id, ts) of the review runner's "✅ merged #N" comments, which ride on its move
+        to Done or stand alone when the card had already left Testing; ``pr_cards``: ids of cards
+        with a PR link; ``moved_at`` / ``projects``: task id -> last status change / project id.
+        """
+        with self._lock:
+            moves = self._conn.execute(
+                "SELECT h.task_id, t.project_id, h.ts, h.to_status FROM task_history h "
+                "JOIN tasks t ON t.id = h.task_id WHERE h.action = 'move' ORDER BY h.id"
+            ).fetchall()
+            merged = self._conn.execute(
+                "SELECT h.task_id, t.project_id, h.ts FROM task_history h "
+                "JOIN tasks t ON t.id = h.task_id "
+                "WHERE h.action IN ('comment', 'move') AND h.comment LIKE '✅ merged #%' "
+                "ORDER BY h.id"
+            ).fetchall()
+            prs = self._conn.execute(
+                "SELECT DISTINCT task_id FROM task_links WHERE type = 'pr'"
+            ).fetchall()
+            cards = self._conn.execute("SELECT id, project_id, moved_at FROM tasks").fetchall()
+        return {
+            "moves": [tuple(r) for r in moves],
+            "merged": [tuple(r) for r in merged],
+            "pr_cards": {r[0] for r in prs},
+            "moved_at": {r[0]: r[2] for r in cards},
+            "projects": {r[0]: r[1] for r in cards},
+        }
 
     def board(self) -> dict[str, list[Task]]:
         """Group tasks by status, in column order."""

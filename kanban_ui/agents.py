@@ -35,12 +35,23 @@ def _worktree(value: Any) -> str | None:
     return name or None
 
 
-def _project_slots(project) -> dict[str, dict]:
+def _slot_entries(project) -> dict[str, dict]:
     try:
         data = slots.load(slots.state_path(slots.slugify(project.name)))
     except (OSError, ValueError):
         return {}
-    return {k: v for k, v in data.items() if isinstance(v, dict) and v.get("state") == "running"}
+    return {k: v for k, v in data.items() if isinstance(v, dict)}
+
+
+def _project_slots(project) -> dict[str, dict]:
+    return {k: v for k, v in _slot_entries(project).items() if v.get("state") == "running"}
+
+
+def all_slot_entries(projects, card_projects: dict[str, str]) -> list[tuple[str, str, dict]]:
+    """[(project id, task id, entry)] for every slot entry, running or released, whose card is in
+    that project (`card_projects`: task id -> project id)."""
+    return [(p.id, tid, e) for p in projects for tid, e in _slot_entries(p).items()
+            if card_projects.get(tid) == p.id]
 
 
 def running_slots(store, projects=None, known: dict | None = None) -> dict[str, dict]:

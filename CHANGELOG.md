@@ -2,8 +2,41 @@
 
 ## Unreleased
 
+### Changed
+
+- **Card priority colours.** Priority has its own colours, apart from the
+  theme accent, so it reads the same in Standard, Cyberpunk and Horizon.
+  Each level is marked by more than colour, with the sidebar's project
+  glyphs: `▲▲ CRIT` is a filled red chip, `▲ HIGH` a tinted orange chip,
+  `▼ LOW` a hollow grey chip, and Normal has none. Critical cards get a red
+  stripe, High an orange one. Size chips (S/M/L) are neutral instead of
+  green/amber/red, and blocker labels use the Critical red. All chip text
+  meets WCAG AA contrast on every card surface; a test checks it from the CSS.
+
 ### Added
 
+- **Statistics.** A 📊 button in the top bar opens a Statistics dialog: cards
+  finished, workers started, agent hours, PRs opened and PRs merged for Today,
+  the last 7 and 30 days and All time, across every project or one. Each number
+  says whether it is exact or an estimate (`~`, with the reason on hover); a
+  bar chart shows the selected number per day over the last 30 days, and a
+  per-project table filters on click. It reads only the board and the slot
+  files (`GET /api/stats?project=&tz=`), never `gh` or `se`. Worker slots now
+  record `ended` when they are released, so agent hours are exact from now on.
+
+- **Approve from the card dialog.** A Backlog card's dialog shows an
+  "Approve" button that moves it to Approved, recorded as you (as a drag
+  would be). The dialog stays open and keeps unsaved edits; if the card was
+  moved in the meantime, it says so and doesn't move it.
+- **Worktree cleanup for finished cards.** After the kanban-sync releases a
+  card's slot and the card reaches Done, Blocked or Cancelled, it cleans up the
+  card's worktree once. It runs `se worktree delete` (never `--force`) when
+  the card is Done, its PR is merged and the checkout has no uncommitted or
+  unpushed work. Otherwise it runs `se worktree close`, which ends the session
+  and keeps the files. It records `worktree_cleanup: deleted | closed | failed
+  | gone` in the slot entry, comments the result on the card, and never
+  touches a primary worktree or one outside the card's project. A failure
+  never holds up the slot release.
 - **Running workers in the sidebar.** Each project row shows a small
   "● N" pill with how many workers are running for it (the same workers the
   Agents panel lists); with the sidebar collapsed, the count sits on the
@@ -32,6 +65,9 @@
   workers are never stopped. New `kanban queue` lists every Approved card in
   pick order, with the project's `problem` when it can't take work. Databases
   that had the earlier on/off "High priority" switch turned on come out as High.
+  Restart the board after updating: until then it still shows the old switch,
+  and changes made with it are ignored. The old `high_priority` column stays
+  in the database, unused, so a board that hasn't been restarted yet doesn't fail.
 - **Live updates.** The board, the sidebar badges and an open card now update
   as changes happen, over a push-only WebSocket (`/ws`) that carries "what
   changed" and nothing else; the page reloads through the REST API. A small
@@ -52,12 +88,34 @@
 
 ### Fixed
 
+- **Review fix rounds push on repos with a pre-push hook.** The review runner's
+  checkout had no dependencies, so a hook that runs tsc, lint or tests failed
+  (`npx tsc` even fetched an unrelated package) and the card went to Blocked.
+  Before a fix round, and again before its push when the lockfile changed, the
+  runner now installs the checkout's Node dependencies with the lockfile's
+  frozen install (`npm ci`, `pnpm install --frozen-lockfile`, yarn, bun),
+  using the shared package caches. The push never uses `--no-verify`: a hook
+  that fails on a real test still blocks the card, now with the end of the
+  hook's output instead of its first 300 characters.
+
+- **A click outside a dialog no longer closes it.** The task detail, New
+  task, project and Settings dialogs closed on any click on the dimmed
+  background, which threw away unsaved edits. They now close only with ×,
+  Cancel, Save or Esc. Esc in one of their text fields first leaves the
+  field; press it again to close. The read-only Agents panel still closes on
+  an outside click.
 - **A board refresh keeps your place.** Every refresh (live update, the 60 s
   safety reload, 10 s polling while offline) rebuilt the columns, so each
   column you had scrolled jumped back to the top. Each column now keeps the
   card you were reading at the same place on screen, even when a card is
   added or moved above it; the board keeps its sideways scroll. A column read
   from the top stays at the top, and switching project still opens at the top.
+- **Switching project during a refresh opens the new project at the top.** A
+  refresh of the old project that answered after the switch was drawn anyway:
+  the old board flashed (or stayed, under the new project's name) and the new
+  project kept its scroll. An answer for a project you have left is now
+  dropped, and the board keeps its scroll only when it redraws the same
+  project.
 - **Finished workers free their slots without kanban-main.** The 60 s
   autopilot sync now releases a running slot whose card is in testing with a
   PR link, blocked, uat, done or cancelled (the main agent's tick step 2), so

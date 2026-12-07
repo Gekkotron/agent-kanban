@@ -38,6 +38,7 @@ Toggle theme with `t`, cycle profiles with `p`. Or pin a theme/profile via URL: 
 - **One event stream**: every change — UI, REST, MCP agent, script, rule — lands in the task history, and rules and webhooks react to it the same way.
 - **REST API + auto-generated OpenAPI** for opencode / Open WebUI / any LLM with function calling. Scripts sign their changes with `X-Kanban-Actor`.
 - Archive instead of delete: archived cards leave the board but keep their status. Links to single cards: `/t/T-042`.
+- **Statistics** (📊 in the top bar): cards finished, workers started, agent hours, PRs opened and merged for today, the last 7 and 30 days and all time, per project or overall; each number is marked exact or estimate.
 - **Review & merge**: a "Review & merge" button on Testing cards with a PR runs a headless Claude review, fixes blocking findings (max 2 rounds), merges as Gekkotron and moves the card to Done, or to Blocked with a reason. A per-project **Auto-merge** toggle does the same once CI is green; PRs that touch migrations, CI files, lockfiles or env/secret files are still reviewed and fixed but stop before the merge, left to the button.
 
 ## Quickstart
@@ -80,7 +81,7 @@ Logs: `~/Library/Logs/agent-kanban/{stdout,stderr}.log`.
 
 ## Autopilot
 
-The board can run the kanban autopilot itself: an hourly tick that wakes the `kanban-main` agent, and a 60 s sync of worker status to the cards that also frees the slot of a worker whose card is finished. It is **off by default**. Turn it on with **Run the autopilot** in the ⚙ Settings dialog, which also shows the last tick and sync and has a **Tick now** button. It needs super.engineering (`se`) and `gh` on the machine running the board.
+The board can run the kanban autopilot itself: an hourly tick that wakes the `kanban-main` agent, and a 60 s sync of worker status to the cards that also frees the slot of a worker whose card is finished. Once such a card is final, the sync also cleans up its worktree, once: it deletes it (`se worktree delete`, never `--force`) when the card is Done, its PR merged and the checkout clean, and otherwise only closes it (`se worktree close`, files kept). The result is commented on the card. It is **off by default**. Turn it on with **Run the autopilot** in the ⚙ Settings dialog, which also shows the last tick and sync and has a **Tick now** button. It needs super.engineering (`se`) and `gh` on the machine running the board.
 
 The slot tool lives in `scripts/kanban` (`scripts/kanban --help`). Logs go to the board's log (`kanban.autopilot`), i.e. `~/Library/Logs/agent-kanban/` under launchd.
 
@@ -93,7 +94,7 @@ Cutover from the old launchd jobs, in this order:
    rm ~/Library/LaunchAgents/com.gekkotron.kanban-{main,sync}.plist
    ```
 2. Restart the board and turn **Run the autopilot** on in Settings.
-3. Close the old `kanban-main` tab, then press Enter in the new one the first tick opens in the `agent-kanban` project.
+3. Close the old `kanban-main` tab. The first tick opens a new one in the `agent-kanban` project and it starts on its own (a notification says "kanban-main started").
 4. Remove the `Kanban` project from super.engineering and delete the folder.
 
 ## AI agent integrations

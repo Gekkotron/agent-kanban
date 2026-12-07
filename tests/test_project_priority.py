@@ -69,11 +69,13 @@ def test_migration_v12_maps_high_priority_switch(tmp_path):
         assert s._schema_version() == 12
         assert s.get_project("hot").priority == "high"
         assert s.get_project("plain").priority == "normal"
-        # the rest of the row survives the column drop
         assert (s.get_project("hot").description, s.get_project("hot").goal) == ("d", "g")
         assert s.get_project("plain").max_workers == 2
+        # high_priority stays for one release, so a board not yet restarted
+        # can still PATCH it; nothing reads it any more.
         cols = {r[1] for r in s._conn.execute("PRAGMA table_info(projects)").fetchall()}
-        assert "priority" in cols and "high_priority" not in cols
+        assert "priority" in cols and "high_priority" in cols
+        assert "high_priority" not in s.get_project("hot").to_public()
         s.update_project("plain", priority="low")
     finally:
         s.close()
@@ -85,11 +87,46 @@ def test_migration_v12_maps_high_priority_switch(tmp_path):
         s.close()
 
 
+def test_migration_v12_redone_after_interrupted_run(tmp_path):
+    """A run that added the column but died before the mapping (version
+    still 11) maps the switch on the next open."""
+    db = tmp_path / "v11.db"
+    _v11_db(db)
+    conn = sqlite3.connect(db)
+    conn.execute("ALTER TABLE projects ADD COLUMN priority TEXT NOT NULL DEFAULT 'normal'")
+    conn.commit()
+    conn.close()
+    s = Store(db)
+    try:
+        assert s._schema_version() == 12
+        assert s.get_project("hot").priority == "high"
+        assert s.get_project("plain").priority == "normal"
+    finally:
+        s.close()
+
+
+def test_old_board_can_still_write_high_priority_after_v12(tmp_path):
+    """A board process on the pre-v12 code writes high_priority on every
+    project PATCH; the migrated database must still accept it."""
+    db = tmp_path / "v11.db"
+    _v11_db(db)
+    Store(db).close()
+    conn = sqlite3.connect(db)
+    conn.execute("UPDATE projects SET high_priority=0 WHERE id='hot'")
+    conn.commit()
+    conn.close()
+    s = Store(db)  # the old write is ignored: priority is the source of truth
+    try:
+        assert s.get_project("hot").priority == "high"
+    finally:
+        s.close()
+
+
 def test_fresh_database_has_priority_column(tmp_path):
     s = Store(tmp_path / "fresh.db")
     try:
         cols = {r[1] for r in s._conn.execute("PRAGMA table_info(projects)").fetchall()}
-        assert "priority" in cols and "high_priority" not in cols
+        assert "priority" in cols
         assert s._schema_version() == 12
     finally:
         s.close()

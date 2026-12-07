@@ -75,6 +75,41 @@ def test_status_aliases_and_expected_from(client):
     assert r.status_code == 400
 
 
+def test_approve_button_move_is_the_users_and_guarded(client):
+    """The task dialog's Approve button sends exactly this request (no actor header)."""
+    t = _new(client, status="backlog")
+    approve = {"to_status": "approved", "expected_from": "backlog"}
+    r = client.post(f"/api/tasks/{t['id']}/move", json=approve)
+    assert r.status_code == 200 and r.json()["status"] == "approved"
+    last = main._store.get_task(t["id"]).history[-1]
+    assert (last.actor, last.from_status, last.to_status) == ("user", "backlog", "approved")
+    # Moved elsewhere in the meantime: a second click must not move it back or on.
+    r = client.post(f"/api/tasks/{t['id']}/move", json=approve)
+    assert r.status_code == 409
+    assert main._store.get_task(t["id"]).status == "approved"
+
+
+def test_task_dialog_has_approve_button(client):
+    html = client.get("/").text
+    assert 'id="m-approve-field"' in html and 'id="btn-approve"' in html
+    js = client.get("/static/app.js").text
+    assert '$("#btn-approve").addEventListener("click", approveTask)' in js
+    assert 'expected_from: "backlog"' in js
+
+
+def test_board_scroll_follows_the_board_being_drawn(client):
+    # T-341: a late refresh of project A, drawn after the switch to B, must not
+    # let B keep A's scroll. render() keys on the board it draws, and
+    # loadBoard() drops a response for a project that is no longer selected.
+    js = client.get("/static/app.js").text
+    render = js[js.index("function render(board)"):js.index("root.innerHTML = \"\"")]
+    assert "renderedProject === state.projectId" not in render
+    assert "board.project" in render and "renderedProject = drawn" in render
+    load = js[js.index("async function loadBoard()"):js.index("// --------", js.index("async function loadBoard()"))]
+    assert "const asked = state.projectId" in load
+    assert load.count("if (asked !== state.projectId) return;") == 2
+
+
 def test_assign_and_clear_external_blocker(client):
     t = _new(client, external_blocker="waiting for keys")
     r = client.post(f"/api/tasks/{t['id']}/assign", json={"assignee": "agent:reviewer"})

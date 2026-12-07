@@ -58,6 +58,9 @@ Count them, never message their workers, and release them only through step 2 be
    `blocked` → `release blocked`; `uat`, `done`, `cancelled` → `release done`; back in `approved` or `backlog` → `release cancelled`.
    The autopilot sync does the same every minute for finished cards (all but `approved`/`backlog`), marking
    the entry `released_by: kanban-sync`, so most entries are already released when you get here.
+   The sync also cleans up each released card's worktree once the card is done, blocked or cancelled. It deletes the worktree
+   when the card is Done, its PR is merged and the checkout is clean, and only closes it otherwise. It records the result as
+   `worktree_cleanup` in the entry and comments it on the card. Never close or delete a worker's worktree yourself.
 3. Run `kanban queue` and take its cards in that order: project priority (project dialog) High > Normal > Low,
    then card priority critical > high > normal > low, then oldest `moved_at`. Skip cards whose row has a `problem`. For each:
    1. `kanban claim <slug> <card>`. Exit 3: skip to the next project's cards (or stop when the total cap is reached).

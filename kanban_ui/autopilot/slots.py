@@ -16,6 +16,7 @@ worker running holds one slot of the total: `claim` refuses that slot to every o
 another high-priority project with no worker running; normal and low projects only change the order.
 State: <state_dir>/<slug>-main-agent-state.json,
   {"T-012": {"label", "worktree", "started", "state": "running|done|blocked|cancelled", ...}}
+(a release adds `ended`, UTC; the kanban-sync adds `released_by` and, once it cleaned up the worktree, `worktree_cleanup`).
 Every write holds one file lock, so the caps hold across projects and agents.
 """
 import contextlib
@@ -66,6 +67,10 @@ def save(p, d):
         json.dump(d, f, indent=2)
         f.write("\n")
     os.replace(tmp, p)
+
+
+def utc_now():
+    return datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def running(d):
@@ -119,7 +124,7 @@ def release_finished(task, state_dir=None):
             for cid, state in cards.items():
                 entry = data.get(cid)
                 if isinstance(entry, dict) and entry.get("state") == "running":
-                    entry.update(state=state, released_by="kanban-sync")
+                    entry.update(state=state, released_by="kanban-sync", ended=utc_now())
                     released.append((os.path.basename(p)[: -len(SUFFIX)], cid, state))
                     changed = True
             if changed:
@@ -365,8 +370,7 @@ def main(argv):
                 print(f"no slot: {total}/{total_cap} workers running, the rest held for high-priority "
                       f"project(s) {', '.join(held)}")
                 return 3
-            now = datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-            d[card] = {"label": card, "started": now, "state": "running", "owner": config.LABEL}
+            d[card] = {"label": card, "started": utc_now(), "state": "running", "owner": config.LABEL}
             save(p, d)
             print(f"claimed {card} on {slug} ({total + 1}/{total_cap} total, {mine + 1}/{proj_cap} here)")
             return 0
@@ -382,6 +386,7 @@ def main(argv):
                 print("release needs a state: done | blocked | cancelled")
                 return 2
             d[card]["state"] = args[2]
+            d[card]["ended"] = utc_now()
         elif cmd == "drop":
             del d[card]
         else:

@@ -27,6 +27,7 @@ const LS = {
   THEME: "kb.theme",
   PROFILE: "kb.profile",
   LAST_PROJECT: "kb.lastProject",
+  STATS_PERIOD: "kb.statsPeriod",
 };
 
 const PROFILES = ["standard", "cyberpunk", "horizon"];
@@ -270,9 +271,10 @@ function render(board) {
   updateNeedsMe();
   const root = $("#board");
   // A refresh of the same project keeps where the reader was; another project
-  // opens at the top.
-  const sameProject = renderedProject === state.projectId;
-  renderedProject = state.projectId;
+  // opens at the top. Compare the board being drawn, not the selected project.
+  const drawn = board.project ? board.project.id : state.projectId;
+  const sameProject = renderedProject === drawn;
+  renderedProject = drawn;
   const scrollLeft = sameProject ? root.scrollLeft : 0;
   const colScroll = sameProject ? saveColumnScroll() : new Map();
   root.innerHTML = "";
@@ -450,10 +452,22 @@ function agentChipsHTML(a) {
   return out;
 }
 
+// Same glyphs as the project markers in the sidebar: ▲ above normal, ▼ below.
+const PRIO_CHIP = {
+  critical: ["▲▲ CRIT", "Critical priority"],
+  high: ["▲ HIGH", "High priority"],
+  low: ["▼ LOW", "Low priority"],
+};
+function prioChipHTML(priority) {
+  const c = PRIO_CHIP[priority];
+  return c ? `<span class="chip chip--prio chip--prio-${priority}" title="${c[1]}">${c[0]}</span>` : "";
+}
+
 function cardEl(t) {
   const div = document.createElement("article");
   div.className = "card";
   if (t.priority === "high" || t.priority === "critical") div.classList.add("is-prio-high");
+  if (t.priority === "critical") div.classList.add("is-prio-critical");
   if (t.archived_at) div.classList.add("is-archived");
   const work = cardWorkState(t);
   if (work === "working") {
@@ -469,8 +483,7 @@ function cardEl(t) {
   div.innerHTML = `
     <div class="card__row">
       <span class="card__id">${t.id}</span>
-      ${t.priority === "critical" ? `<span class="chip chip--prio-high">CRIT</span>` : ""}
-      ${t.priority === "high" ? `<span class="chip chip--prio-high">HIGH</span>` : ""}
+      ${prioChipHTML(t.priority)}
       <span class="chip chip--size-${escapeHTML(t.size)}">${escapeHTML(t.size)}</span>
       ${t.assignee ? `<span class="chip chip--assignee">${escapeHTML(t.assignee)}</span>` : ""}
       ${running ? `<span class="chip chip--running" title="Running now: ${escapeHTML(t.running.join(", "))}">${t.running.includes("review") ? "🔍 review" : "▶ agent"}</span>` : ""}
@@ -683,6 +696,7 @@ async function openTaskModal(taskId) {
   $("#btn-archive-task").textContent = t.archived_at ? "Unarchive" : "Archive";
   renderLinks(t.links);
   renderImages(t.attachments);
+  renderApprove(t);
   renderWorker(t.agent, t.worker);
   renderReview(t);
   renderHistory(t.history, t.history_total);
@@ -718,6 +732,7 @@ async function reloadOpenTask(id) {
   $("#btn-archive-task").textContent = t.archived_at ? "Unarchive" : "Archive";
   renderLinks(t.links);
   renderImages(t.attachments);
+  renderApprove(t);
   renderWorker(t.agent, t.worker);
   renderReview(t);
   renderHistory(t.history, t.history_total);
@@ -807,6 +822,31 @@ function renderWorker(a, w) {
   if (WORKER_HINT[a.state]) rows.push(`<div class="worker__hint">${WORKER_HINT[a.state]}</div>`);
   el.innerHTML = rows.join("");
   field.hidden = false;
+}
+
+function renderApprove(t) {
+  $("#m-approve-field").hidden = t.status !== "backlog";
+  $("#btn-approve").disabled = false;
+}
+
+// The human's own Backlog → Approved, sent without an actor header so it is
+// recorded as the user, like a drag. The dialog stays open with unsaved edits kept.
+async function approveTask() {
+  const t = state.modalTask;
+  if (!t) return;
+  $("#btn-approve").disabled = true;
+  try {
+    await api("POST", `/api/tasks/${encodeURIComponent(t.id)}/move`, {
+      to_status: "approved",
+      expected_from: "backlog",
+    });
+    toast(`${t.id} → ${STATUS_TITLE.approved}`);
+  } catch (e) {
+    toast(e.message.startsWith("HTTP 409") ? `${t.id} was moved meanwhile, not approved` : `Error: ${e.message}`, "err");
+  }
+  await reloadOpenTask(t.id);
+  await loadBoard();
+  await loadProjects();
 }
 
 function taskPrUrl(t) {
@@ -2107,6 +2147,171 @@ function scheduleBoardReload() {
 }
 
 let liveAgentsTimer = null;
+// ----------------------------------------------------------- Statistics (T-335)
+
+const STATS_TZ = (() => {
+  try { return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"; } catch { return "UTC"; }
+})();
+const STATS_PERIODS = ["today", "7d", "30d", "all"];
+const statsView = {
+  period: STATS_PERIODS.includes(localStorage.getItem(LS.STATS_PERIOD)) ? localStorage.getItem(LS.STATS_PERIOD) : "7d",
+  metric: "cards_done",
+  project: "",
+  data: null,
+  timer: null,
+};
+
+async function loadStats() {
+  const q = new URLSearchParams({ tz: STATS_TZ });
+  if (statsView.project) q.set("project", statsView.project);
+  try {
+    statsView.data = await api("GET", `/api/stats?${q}`);
+  } catch {
+    statsView.data = null;
+  }
+  if (!$("#stats-modal").hidden) renderStats();
+}
+
+function scheduleStatsReload() {
+  if ($("#stats-modal").hidden) return;
+  clearTimeout(statsView.timer);
+  statsView.timer = setTimeout(() => { statsView.timer = null; loadStats(); }, 1000);
+}
+
+function fmtStat(value, unit) {
+  return unit === "hours" ? `${Number(value).toFixed(1)} h` : String(value);
+}
+
+function barPath(x, y, w, h) {
+  // a bar with 4px rounded data end, anchored square on the baseline
+  const r = Math.min(4, h, w / 2);
+  return `M${x},${y + h}V${y + r}Q${x},${y} ${x + r},${y}H${x + w - r}Q${x + w},${y} ${x + w},${y + r}V${y + h}Z`;
+}
+
+function statsChart(daily, metric) {
+  const W = 600, H = 120, top = 14, base = 100, gap = 2;
+  const n = daily.length;
+  const bw = (W - gap * (n - 1)) / n;
+  const values = daily.map((d) => Number(d[metric.key]) || 0);
+  const max = Math.max(...values, 0);
+  const scale = max > 0 ? (base - top) / max : 0;
+  const fmtDay = (iso) => new Date(`${iso}T12:00:00`).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  const bars = daily.map((d, i) => {
+    const v = values[i];
+    const x = i * (bw + gap);
+    const h = v * scale;
+    const tip = `${fmtDay(d.date)}: ${fmtStat(v, metric.unit)}`;
+    return `<g class="stats__bar"><title>${escapeHTML(tip)}</title>`
+      + `<rect class="stats__hit" x="${x.toFixed(2)}" y="0" width="${bw.toFixed(2)}" height="${base}"></rect>`
+      + (h > 0 ? `<path d="${barPath(+x.toFixed(2), +(base - h).toFixed(2), +bw.toFixed(2), +h.toFixed(2))}"></path>` : "")
+      + `</g>`;
+  }).join("");
+  const label = max > 0 ? `<text class="stats__axis" x="0" y="10">${escapeHTML(fmtStat(max, metric.unit))}</text>` : "";
+  return `<svg class="stats__chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="${escapeHTML(metric.label)} per day, last 30 days">
+    ${label}<line class="stats__baseline" x1="0" x2="${W}" y1="${base}" y2="${base}"></line>${bars}
+    <text class="stats__axis" x="0" y="${H - 4}">${escapeHTML(fmtDay(daily[0].date))}</text>
+    <text class="stats__axis" x="${W}" y="${H - 4}" text-anchor="end">Today</text></svg>`;
+}
+
+function statsTable(d) {
+  if (!d.projects.length) return "";
+  const rows = d.projects.filter((p) => d.metrics.some((m) => p.totals[statsView.period][m.key].value));
+  const quiet = d.projects.length - rows.length;
+  const head = `<tr><th>Project</th>${d.metrics.map((m) => `<th>${escapeHTML(m.label)}</th>`).join("")}</tr>`;
+  const body = rows.map((p) => `<tr class="is-link" tabindex="0" data-project="${escapeHTML(p.id)}" title="Show only ${escapeHTML(p.name)}">
+    <td>${escapeHTML(p.name)}</td>${d.metrics.map((m) => {
+      const v = p.totals[statsView.period][m.key];
+      return `<td>${escapeHTML(fmtStat(v.value, m.unit))}${v.exact ? "" : `<span class="stats__est" title="${escapeHTML(v.note)}">~</span>`}</td>`;
+    }).join("")}</tr>`).join("");
+  return `<section class="stats__sec"><h3>Per project</h3>
+    ${rows.length ? `<div class="stats__table-wrap"><table class="stats__table"><thead>${head}</thead><tbody>${body}</tbody></table></div>` : ""}
+    ${quiet ? `<div class="agents__muted">${quiet} project${quiet > 1 ? "s" : ""} with no activity in this period</div>` : ""}</section>`;
+}
+
+function renderStats() {
+  $$("#stats-periods .stats__period").forEach((b) => {
+    const on = b.dataset.period === statsView.period;
+    b.classList.toggle("is-active", on);
+    b.setAttribute("aria-selected", String(on));
+  });
+  const sel = $("#stats-project");
+  const projects = (state.projects || []).filter((p) => !p.archived || p.id === statsView.project);
+  sel.innerHTML = `<option value="">All projects</option>`
+    + projects.map((p) => `<option value="${escapeHTML(p.id)}">${escapeHTML(p.name)}</option>`).join("");
+  sel.value = statsView.project;
+  const body = $("#stats-body");
+  const d = statsView.data;
+  if (!d) {
+    body.innerHTML = `<div class="agents__empty">Couldn't load statistics. Retrying…</div>`;
+    return;
+  }
+  const totals = d.totals[statsView.period];
+  const metric = d.metrics.find((m) => m.key === statsView.metric) || d.metrics[0];
+  const tiles = d.metrics.map((m) => {
+    const v = totals[m.key];
+    const on = m.key === metric.key;
+    return `<button class="stats__tile${on ? " is-active" : ""}" data-metric="${m.key}" aria-pressed="${on}" title="${escapeHTML(v.note)}">
+      <span class="stats__value">${escapeHTML(fmtStat(v.value, m.unit))}${v.exact ? "" : `<span class="stats__est" aria-label="estimate">~</span>`}</span>
+      <span class="stats__label">${escapeHTML(m.label)}</span></button>`;
+  }).join("");
+  const selNote = totals[metric.key];
+  body.innerHTML = `<div class="stats__tiles">${tiles}</div>
+    <p class="stats__note">${selNote.exact ? "Exact. " : "~ Estimate. "}${escapeHTML(selNote.note)}</p>
+    <section class="stats__sec"><h3>${escapeHTML(metric.label)} per day, last 30 days</h3>${statsChart(d.daily, metric)}</section>
+    ${statsTable(d)}
+    <p class="agents__muted stats__foot">Times in ${escapeHTML(d.tz)} · ${d.running} worker${d.running === 1 ? "" : "s"} running now</p>`;
+}
+
+async function openStats() {
+  $("#stats-modal").hidden = false;
+  renderStats();
+  await loadStats();
+}
+
+function closeStats() {
+  if ($("#stats-modal").hidden) return;
+  clearTimeout(statsView.timer);
+  statsView.timer = null;
+  $("#stats-modal").hidden = true;
+}
+
+function setStatsProject(id) {
+  statsView.project = id || "";
+  renderStats();
+  loadStats();
+}
+
+function wireStats() {
+  $("#btn-stats").addEventListener("click", openStats);
+  $$("[data-close-stats]").forEach((el) => el.addEventListener("click", closeStats));
+  $("#stats-periods").addEventListener("click", (e) => {
+    const b = e.target.closest(".stats__period");
+    if (!b) return;
+    statsView.period = b.dataset.period;
+    localStorage.setItem(LS.STATS_PERIOD, statsView.period);
+    renderStats();
+  });
+  $("#stats-project").addEventListener("change", (e) => setStatsProject(e.target.value));
+  const body = $("#stats-body");
+  body.addEventListener("click", (e) => {
+    const tile = e.target.closest(".stats__tile");
+    if (tile) {
+      statsView.metric = tile.dataset.metric;
+      renderStats();
+      return;
+    }
+    const row = e.target.closest("tr.is-link");
+    if (row) setStatsProject(row.dataset.project);
+  });
+  body.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" && e.key !== " ") return;
+    const row = e.target.closest("tr.is-link");
+    if (!row) return;
+    e.preventDefault();
+    setStatsProject(row.dataset.project);
+  });
+}
+
 function scheduleAgentsReload() {
   clearTimeout(liveAgentsTimer);
   liveAgentsTimer = setTimeout(() => { liveAgentsTimer = null; loadAgents(); }, LIVE_DEBOUNCE_MS);
@@ -2151,6 +2356,7 @@ function onLiveMessage(msg) {
     case "agent":
     case "jobs":
       scheduleAgentsReload();
+      if (msg.type !== "jobs") scheduleStatsReload();
       scheduleBoardReload();  // also refreshes badges for other projects
       if (msg.id && state.modalTask && state.modalTask.id === msg.id) {
         reloadOpenTask(msg.id);
@@ -2198,12 +2404,17 @@ async function loadBoard() {
     return;
   }
   boardDirty = false;
+  // The user may switch project while this request is in flight: an answer
+  // for a project that is no longer selected is dropped, not drawn.
+  const asked = state.projectId;
   try {
-    const qs = `project=${encodeURIComponent(state.projectId)}` +
+    const qs = `project=${encodeURIComponent(asked)}` +
       (state.showArchived ? "&include_archived=true" : "");
     const board = await api("GET", `/api/board?${qs}`);
+    if (asked !== state.projectId) return;
     render(board);
   } catch (e) {
+    if (asked !== state.projectId) return;
     if (String(e.message).includes("HTTP 404")) {
       // Project not found — fall back to the first available
       const fallback = state.projects.find(p => !p.archived);
@@ -2302,6 +2513,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   $("#btn-settings").addEventListener("click", openSettings);
   $$("[data-close-agents]").forEach((el) => el.addEventListener("click", closeAgentsPanel));
   $("#btn-agents").addEventListener("click", openAgentsPanel);
+  wireStats();
   $("#agents-body").addEventListener("click", onAgentsRowClick);
   $("#agents-body").addEventListener("keydown", (e) => {
     if (e.key !== "Enter" && e.key !== " ") return;
@@ -2339,6 +2551,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   $("#btn-automation").addEventListener("click", toggleAutomation);
   $("#btn-automerge").addEventListener("click", toggleAutoMerge);
   $("#btn-review").addEventListener("click", reviewTask);
+  $("#btn-approve").addEventListener("click", approveTask);
   $("#btn-resume-automation").addEventListener("click", toggleAutomation);
   $("#btn-archive-task").addEventListener("click", toggleArchiveTask);
   $("#m-id").addEventListener("click", copyTaskLink);
@@ -2425,11 +2638,18 @@ document.addEventListener("DOMContentLoaded", async () => {
     const tag = (e.target.tagName || "").toLowerCase();
     const inField = tag === "input" || tag === "textarea" || tag === "select";
     if (e.key === "Escape") {
+      // In a dialog's text field, the first Esc only leaves the field, so a
+      // stray Esc while typing doesn't close the dialog and drop the edit.
+      if (inField && e.target.closest(".modal")) {
+        e.target.blur();
+        return;
+      }
       closeModal();
       closeNewModal();
       closeNewProj();
       closeSettings();
       closeAgentsPanel();
+      closeStats();
       if (state.search) clearSearch();
       return;
     }
