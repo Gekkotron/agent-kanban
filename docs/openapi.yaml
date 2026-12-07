@@ -120,6 +120,48 @@ paths:
                 additionalProperties: true
                 type: object
                 title: Response Get Agents Api Agents Get
+  /api/stats:
+    get:
+      summary: Get Stats
+      description: Cards finished, workers started, agent hours, PRs opened and merged,
+        per period (read-only).
+      operationId: get_stats_api_stats_get
+      parameters:
+      - name: project
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: project id; all projects when omitted
+          title: Project
+        description: project id; all projects when omitted
+      - name: tz
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: IANA time zone for 'today' and the daily chart; UTC by default
+          title: Tz
+        description: IANA time zone for 'today' and the daily chart; UTC by default
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Get Stats Api Stats Get
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
   /api/board:
     get:
       summary: Get Board

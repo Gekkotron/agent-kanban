@@ -712,6 +712,37 @@ class Store:
             ).fetchone()
         return int(row["m"])
 
+    def stats_rows(self) -> dict[str, Any]:
+        """Raw facts for the statistics page (kanban_ui.stats), in insertion order.
+
+        ``moves``: (task_id, project_id, ts, to_status) of every move; ``merged``: (task_id,
+        project_id, ts) of the review runner's "✅ merged #N" comments, which ride on its move
+        to Done or stand alone when the card had already left Testing; ``pr_cards``: ids of cards
+        with a PR link; ``moved_at`` / ``projects``: task id -> last status change / project id.
+        """
+        with self._lock:
+            moves = self._conn.execute(
+                "SELECT h.task_id, t.project_id, h.ts, h.to_status FROM task_history h "
+                "JOIN tasks t ON t.id = h.task_id WHERE h.action = 'move' ORDER BY h.id"
+            ).fetchall()
+            merged = self._conn.execute(
+                "SELECT h.task_id, t.project_id, h.ts FROM task_history h "
+                "JOIN tasks t ON t.id = h.task_id "
+                "WHERE h.action IN ('comment', 'move') AND h.comment LIKE '✅ merged #%' "
+                "ORDER BY h.id"
+            ).fetchall()
+            prs = self._conn.execute(
+                "SELECT DISTINCT task_id FROM task_links WHERE type = 'pr'"
+            ).fetchall()
+            cards = self._conn.execute("SELECT id, project_id, moved_at FROM tasks").fetchall()
+        return {
+            "moves": [tuple(r) for r in moves],
+            "merged": [tuple(r) for r in merged],
+            "pr_cards": {r[0] for r in prs},
+            "moved_at": {r[0]: r[2] for r in cards},
+            "projects": {r[0]: r[1] for r in cards},
+        }
+
     def board(self) -> dict[str, list[Task]]:
         """Group tasks by status, in column order."""
         result: dict[str, list[Task]] = {s: [] for s in STATUSES}
