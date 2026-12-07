@@ -178,3 +178,16 @@ def test_tick_text_has_no_absolute_paths(client):
         main._autopilot = saved
     assert "/x/" not in json.dumps(t)
     assert "'se'" in t["last_error"] and t["last_result"] == "opened z"
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("[Errno 2] No such file or directory: '/a/b/.super.engineering/bin/se'",
+     "[Errno 2] No such file or directory: 'se'"),
+    ("http://h:1/api/x", "http://h:1/api/x"),
+    ("approved=5/7", "approved=5/7"),
+    ("and/or", "and/or"),
+    ("/x/y/z failed", "z failed"),
+])
+def test_no_paths_only_strips_real_paths(text, expected):
+    from kanban_ui.agents import _no_paths
+    assert _no_paths(text) == expected

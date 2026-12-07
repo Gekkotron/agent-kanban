@@ -15,7 +15,8 @@ from kanban_ui.autopilot import config, slots
 _NEEDS_ME = ("question", "approval")
 
 
-_PATH = re.compile(r"/[^\s'\"]+")
+# a "/" starts a path only at the start of the text or after whitespace, a quote, ( [ or =
+_PATH = re.compile(r"(?<![^\s'\"(\[=])/[^\s'\"]+")
 
 
 def _no_paths(text: Any) -> Any:
