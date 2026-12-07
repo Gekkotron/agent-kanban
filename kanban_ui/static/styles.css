@@ -1580,39 +1580,22 @@ input.field--error {
   to { --trace-angle: 360deg; }
 }
 
-/* Dark mode: half the ring lies on the navy column, where the blue light
-   barely shows. Brighter light, a 3px band, and a blurred copy on ::after
-   that glows just outside the card (blur runs before the mask, so the
-   glow never spills onto the card). */
+/* Dark mode: on the navy column the blue light needs to be brighter, and
+   the band sits just outside the card's border, so all of it lies on the
+   dark column instead of half on the white card. Crisp, no blur: a blurred
+   glow read as a smudge. */
 :root:not([data-theme="light"]) .card {
   --trace-color: #8CCBFF;
   --trace-tail: #3D86F5;
 }
 
 :root:not([data-theme="light"]) .card.is-working::before {
-  inset: -2px;
-  padding: 3px;
+  inset: -3px;
+  padding: 2px;
+  border-radius: calc(var(--radius-sm) + 2px);
 }
 
-:root:not([data-theme="light"]) .card.is-prio-high.is-working::before { left: -4px; }
-
-:root:not([data-theme="light"]) .card.is-working::after {
-  content: "";
-  position: absolute;
-  inset: -10px;
-  border-radius: calc(var(--radius-sm) + 9px);
-  padding: 9px;
-  pointer-events: none;
-  background: conic-gradient(from var(--trace-angle), transparent 0 50%, var(--trace-tail) 72%, var(--trace-color) 90%, transparent 100%);
-  filter: blur(6px);
-  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
-  -webkit-mask-composite: xor;
-  mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
-  animation: card-trace var(--trace-duration) linear infinite;
-  animation-delay: var(--trace-delay, 0ms);
-}
-
-:root:not([data-theme="light"]) .card.is-prio-high.is-working::after { left: -12px; }
+:root:not([data-theme="light"]) .card.is-prio-high.is-working::before { left: -5px; }
 
 /* Cyberpunk and Horizon clip cards to their shape, which cuts off anything
    outside: draw the whole band inside the card there. */
@@ -2119,7 +2102,6 @@ input.field--error {
     opacity: 0.6;
   }
   .card.is-prio-high.is-working::before { padding-left: 0; }
-  .card.is-working::after { display: none; }
 }
 
 /* Profiles */
