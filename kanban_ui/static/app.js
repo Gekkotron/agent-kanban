@@ -1072,8 +1072,79 @@ async function showCurrentSource(projectId) {
   }
 }
 
+// ---- Settings (board-wide agent limits) ----
+function httpErrorMessage(e) {
+  let msg = e.message;
+  const m = msg.match(/^HTTP \d+: (.*)$/s);
+  if (m) {
+    try {
+      const d = JSON.parse(m[1]).detail;
+      if (Array.isArray(d)) msg = (d[0] && d[0].msg) || msg;
+      else if (d) msg = d;
+    } catch { msg = m[1]; }
+  }
+  return msg;
+}
+
+const SETTINGS_FIELDS = {
+  max_workers_total: "#s-max-total",
+  max_workers_per_project: "#s-max-per-project",
+  max_reviewers: "#s-max-reviewers",
+};
+let loadedSettings = null;
+
+async function fetchSettings() {
+  loadedSettings = await api("GET", "/api/settings");
+  return loadedSettings;
+}
+
+async function openSettings() {
+  try {
+    await fetchSettings();
+  } catch (e) {
+    toast(`Failed to load settings: ${httpErrorMessage(e)}`, "err");
+    return;
+  }
+  for (const [k, sel] of Object.entries(SETTINGS_FIELDS)) $(sel).value = loadedSettings[k];
+  $("#settings-modal").hidden = false;
+  $("#s-max-total").focus();
+}
+
+function closeSettings() {
+  $("#settings-modal").hidden = true;
+}
+
+async function saveSettings() {
+  const body = {};
+  for (const [k, sel] of Object.entries(SETTINGS_FIELDS)) {
+    const raw = $(sel).value.trim();
+    const v = raw === "" ? NaN : Number(raw);
+    if (!Number.isInteger(v)) { toast("Limits must be whole numbers from 1 to 20", "err"); return; }
+    if (!loadedSettings || v !== loadedSettings[k]) body[k] = v;
+  }
+  if (Object.keys(body).length === 0) { closeSettings(); return; }
+  try {
+    loadedSettings = await api("PATCH", "/api/settings", body);
+  } catch (e) {
+    toast(httpErrorMessage(e), "err");
+    return;
+  }
+  toast("Settings saved");
+  closeSettings();
+}
+
+function setMaxWorkersField(value) {
+  const el = $("#p-max-workers");
+  el.value = value == null ? "" : value;
+  el.placeholder = "default";
+  fetchSettings().then((s) => {
+    el.placeholder = `default (${s.max_workers_per_project})`;
+  }).catch(() => {});
+}
+
 function openNewProj() {
   editingProjId = null;
+  setMaxWorkersField(null);
   $("#proj-modal-title").textContent = "New project";
   $("#btn-create-proj").textContent = "Create";
   $("#p-name").value = "";
@@ -1095,6 +1166,7 @@ function openEditProj(p) {
   $("#p-id").value = p.id;
   $("#p-id").disabled = true;     // id is immutable (FK on tasks)
   $("#p-path").value = p.path || "";
+  setMaxWorkersField(p.max_workers);
   $$(".swatch").forEach(s => s.classList.toggle("is-active", s.dataset.color === p.color));
   resetSourceWizard();
   showCurrentSource(p.id);
@@ -1120,6 +1192,13 @@ async function saveProj() {
   // backend does the same when icon is empty (see Store.create_project).
   const icon = "";
   if (!name) { toast("Name is required", "err"); return; }
+  const mwRaw = $("#p-max-workers").value.trim();
+  const maxWorkers = mwRaw === "" ? null : Number(mwRaw);
+  if (maxWorkers !== null && (!Number.isInteger(maxWorkers) || maxWorkers < 1 || maxWorkers > 20)) {
+    toast("Max workers: a whole number from 1 to 20, or empty", "err");
+    $("#p-max-workers").focus();
+    return;
+  }
 
   // Pre-validation: types new/local require a path. Otherwise the wizard does
   // nothing and the user ends up with an empty board.
@@ -1149,7 +1228,7 @@ async function saveProj() {
   let savedId = editingProjId;
   if (editingProjId) {
     try {
-      await api("PATCH", `/api/projects/${editingProjId}`, { name, color, icon, path });
+      await api("PATCH", `/api/projects/${editingProjId}`, { name, color, icon, path, max_workers: maxWorkers });
     } catch (e) {
       toast(`Error: ${e.message}`, "err");
       return;
@@ -1166,6 +1245,13 @@ async function saveProj() {
     } catch (e) {
       toast(`Error: ${e.message}`, "err");
       return;
+    }
+    if (maxWorkers !== null) {
+      try {
+        await api("PATCH", `/api/projects/${id}`, { max_workers: maxWorkers });
+      } catch (e) {
+        toast(`Max workers: ${httpErrorMessage(e)}`, "err");
+      }
     }
   }
 
@@ -1405,6 +1491,7 @@ async function loadBoard() {
   if ($("#modal").hidden === false) return;
   if ($("#new-modal").hidden === false) return;
   if ($("#proj-modal").hidden === false) return;
+  if ($("#settings-modal").hidden === false) return;
   try {
     const qs = `project=${encodeURIComponent(state.projectId)}` +
       (state.showArchived ? "&include_archived=true" : "");
@@ -1505,6 +1592,9 @@ document.addEventListener("DOMContentLoaded", async () => {
   $$("[data-close]").forEach((el) => el.addEventListener("click", closeModal));
   $$("[data-close-new]").forEach((el) => el.addEventListener("click", closeNewModal));
   $$("[data-close-proj]").forEach((el) => el.addEventListener("click", closeNewProj));
+  $$("[data-close-settings]").forEach((el) => el.addEventListener("click", closeSettings));
+  $("#btn-settings").addEventListener("click", openSettings);
+  $("#btn-save-settings").addEventListener("click", saveSettings);
 
   // Buttons
   $("#btn-save").addEventListener("click", saveModal);
@@ -1610,6 +1700,7 @@ document.addEventListener("DOMContentLoaded", async () => {
       closeModal();
       closeNewModal();
       closeNewProj();
+      closeSettings();
       if (state.search) clearSearch();
       return;
     }
