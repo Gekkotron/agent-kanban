@@ -1,13 +1,34 @@
 import json
 import subprocess
 
+import pytest
+
 from kanban_ui.autopilot import config, tick
 
 
+@pytest.fixture(autouse=True)
+def _fresh_counter(monkeypatch):
+    monkeypatch.setitem(tick._fresh, "ticks", 0)
+    monkeypatch.delenv("KANBAN_MAIN_FRESH_EVERY", raising=False)
+    monkeypatch.setitem(tick._fresh, "cleared", False)
+
+
+@pytest.fixture(autouse=True)
+def notes_file(monkeypatch, tmp_path):
+    """The main agent's notes file, already written: a fresh start is allowed."""
+    path = tmp_path / "main-agent-notes.md"
+    path.write_text("## Standing instructions\n\n## Open questions\n")
+    monkeypatch.setattr(tick, "_notes_path", lambda: path)
+    return path
+
+
 class FakeSe:
-    def __init__(self, state=None, error=None, send_error=None, phase=None):
+    def __init__(self, state=None, error=None, send_error=None, phase=None, clear_error=None):
         self.state, self.error, self.send_error, self.phase = state, error, send_error, phase
-        self.opened, self.sent = [], []
+        self.clear_error = clear_error
+        self.opened, self.sent, self.cleared, self.abandoned = [], [], [], []
+        self.pending_sends = 0  # sends that answer prompt_pending before one goes through
+        self.abandon_error = None
 
     def agent_state(self, worktree, label):
         if self.error:
@@ -18,11 +39,26 @@ class FakeSe:
         self.opened.append((worktree, label, prompt))
 
     def send(self, worktree, label, prompt):
+        if self.pending_sends:
+            self.pending_sends -= 1
+            raise tick.SeError("se agent send failed (4): prompt_pending: held", ("prompt_pending",))
         if isinstance(self.send_error, Exception):
             raise self.send_error
         if self.send_error:
             raise RuntimeError(self.send_error)
         self.sent.append((worktree, label, prompt))
+
+    def clear(self, worktree, label):
+        if isinstance(self.clear_error, Exception):
+            raise self.clear_error
+        if self.clear_error:
+            raise RuntimeError(self.clear_error)
+        self.cleared.append((worktree, label))
+
+    def abandon(self, worktree, label):
+        if self.abandon_error:
+            raise RuntimeError(self.abandon_error)
+        self.abandoned.append((worktree, label))
 
 
 def summ(approved=0, running=0, free=4, problem=None):
@@ -204,3 +240,269 @@ def test_se_failure_top_level_error(monkeypatch):
         assert e.codes == ("not_found",) and "not_found: no such worktree" in str(e)
     else:
         raise AssertionError
+
+
+# ---- fresh start: the tick clears kanban-main's conversation every N ticks ----
+
+def _fresh_msg():
+    return tick._read("first-message.md") + "\n\n" + tick._read("tick-message.md")
+
+
+def test_fresh_every_default_and_env(monkeypatch):
+    assert config.fresh_every() == 6
+    monkeypatch.setenv("KANBAN_MAIN_FRESH_EVERY", "3")
+    assert config.fresh_every() == 3
+    monkeypatch.setenv("KANBAN_MAIN_FRESH_EVERY", "0")
+    assert config.fresh_every() == 0
+    for bad in ("x", "-2", ""):
+        monkeypatch.setenv("KANBAN_MAIN_FRESH_EVERY", bad)
+        assert config.fresh_every() == 6, bad
+
+
+def test_tick_fresh_start_after_budget(monkeypatch):
+    monkeypatch.setenv("KANBAN_MAIN_FRESH_EVERY", "3")
+    se = FakeSe(state="idle")
+    for _ in range(3):
+        r, _ = go(se, summ(approved=1))
+        assert r == "tick sent (approved=1 running=0 free=4)"
+    assert not se.cleared
+    r, _ = go(se, summ(approved=1))
+    assert r == "fresh start + tick sent (approved=1 running=0 free=4)"
+    assert se.cleared == [(str(config.root()), "kanban-main")]
+    assert se.sent[-1] == (str(config.root()), "kanban-main", _fresh_msg())
+    # the fresh message counts as the new conversation's first tick
+    for _ in range(2):
+        go(se, summ(approved=1))
+    assert len(se.cleared) == 1
+    r, _ = go(se, summ(approved=1))
+    assert r.startswith("fresh start + tick sent")
+    assert len(se.cleared) == 2
+
+
+def test_tick_every_one_clears_each_tick(monkeypatch):
+    monkeypatch.setenv("KANBAN_MAIN_FRESH_EVERY", "1")
+    se = FakeSe(state="idle")
+    go(se, summ(approved=1))  # nothing sent to this conversation yet since the board started
+    go(se, summ(approved=1))
+    go(se, summ(approved=1))
+    assert len(se.cleared) == 2
+
+
+def test_tick_fresh_zero_never_clears(monkeypatch):
+    monkeypatch.setenv("KANBAN_MAIN_FRESH_EVERY", "0")
+    se = FakeSe(state="idle")
+    for _ in range(20):
+        go(se, summ(approved=1))
+    assert not se.cleared and len(se.sent) == 20
+
+
+def test_tick_never_clears_a_busy_agent(monkeypatch):
+    monkeypatch.setenv("KANBAN_MAIN_FRESH_EVERY", "1")
+    monkeypatch.setitem(tick._fresh, "ticks", 5)
+    se = FakeSe(state="working", phase="running")
+    r, _ = go(se, summ(approved=1))
+    assert r == "skip: kanban-main is working (running)"
+    assert not se.cleared and not se.sent
+
+
+def test_tick_clear_failure_falls_back_to_plain_tick(monkeypatch):
+    monkeypatch.setenv("KANBAN_MAIN_FRESH_EVERY", "2")
+    monkeypatch.setitem(tick._fresh, "ticks", 2)
+    se = FakeSe(state="idle", clear_error="nope")
+    r, _ = go(se, summ(approved=1))
+    assert r == "tick sent (approved=1 running=0 free=4); fresh start failed: nope"
+    assert se.sent == [(str(config.root()), "kanban-main",
+                        tick._read("tick-message.md") + "\n\n" + tick._read("save-notes-message.md"))]
+    se.clear_error = None
+    r, _ = go(se, summ(approved=1))  # still over budget: tries again on the next tick
+    assert r.startswith("fresh start + tick sent")
+
+
+def test_tick_clear_prompt_pending_is_a_status(monkeypatch):
+    monkeypatch.setitem(tick._fresh, "ticks", 6)
+    se = FakeSe(state="idle", clear_error=tick.SeError("x", ("prompt_pending",)))
+    r, notes = go(se, summ(approved=1))
+    assert r == "skip: kanban-main has a prompt waiting, press Enter in its tab"
+    assert notes == ["Press Enter in the kanban-main tab: a prompt is waiting there."]
+    assert not se.sent
+
+
+def test_tick_send_failure_after_clear(monkeypatch):
+    monkeypatch.setitem(tick._fresh, "ticks", 6)
+    se = FakeSe(state="idle", send_error="boom")
+    r, _ = go(se, summ(approved=1))
+    assert r == "send failed: boom"
+    assert len(se.cleared) == 1
+    se.send_error = None
+    r, _ = go(se, summ(approved=1))  # the conversation is new: it gets its first message, no second /clear
+    assert r.startswith("fresh start + tick sent")
+    assert se.sent[-1][2] == _fresh_msg()
+    assert len(se.cleared) == 1
+    assert tick._fresh == {"ticks": 1, "cleared": False}
+
+
+def test_opening_the_tab_is_a_fresh_start(monkeypatch):
+    monkeypatch.setenv("KANBAN_MAIN_FRESH_EVERY", "2")
+    monkeypatch.setitem(tick._fresh, "ticks", 9)
+    se = FakeSe(state=None)
+    go(se, summ(approved=1))
+    se.state = "idle"
+    go(se, summ(approved=1))
+    go(se, summ(approved=1))
+    assert not se.cleared
+    go(se, summ(approved=1))
+    assert len(se.cleared) == 1
+
+
+def test_real_se_clear_types_slash_clear(monkeypatch):
+    monkeypatch.setenv("KANBAN_SE_BIN", "/x/bin/se")
+    calls = []
+
+    def fake_run(argv, **kw):
+        calls.append(argv)
+        return subprocess.CompletedProcess(argv, 0, stdout="{}", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    tick.TickSe().clear("/r", "kanban-main")
+    # then it waits for se to stop tracking that delivery, not a fixed sleep
+    assert calls == [["/x/bin/se", "agent", "send", "--worktree", "/r", "--to", "label:kanban-main",
+                      "--prompt", "/clear", "--output", "json"],
+                     ["/x/bin/se", "agent", "wait", "--worktree", "/r", "--to", "label:kanban-main",
+                      "--idle", "--timeout-ms", "15000", "--output", "json"]]
+    assert tick.CLEAR_WAIT_MS / 1000 < tick.sync.TIMEOUT
+
+
+def test_real_se_clear_takes_prompt_stalled_as_settled(monkeypatch):
+    # /clear starts no provider turn, so the wait ends with prompt_stalled: expected, not a failed clear
+    stalled = {"error": {"code": "prompt_stalled", "message": "the turn did not start"}}
+
+    def fake_run(argv, **kw):
+        if argv[2] == "wait":
+            return subprocess.CompletedProcess(argv, 4, stdout=json.dumps(stalled), stderr="")
+        return subprocess.CompletedProcess(argv, 0, stdout="{}", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    tick.TickSe().clear("/r", "kanban-main")
+
+
+def test_real_se_clear_raises_when_the_send_fails(monkeypatch):
+    monkeypatch.setattr(subprocess, "run", lambda argv, **kw: subprocess.CompletedProcess(argv, 1, "", "bad"))
+    with pytest.raises(tick.SeError):
+        tick.TickSe().clear("/r", "kanban-main")
+
+
+def test_real_se_abandon_interrupts(monkeypatch):
+    monkeypatch.setenv("KANBAN_SE_BIN", "/x/bin/se")
+    calls = []
+
+    def fake_run(argv, **kw):
+        calls.append(argv)
+        return subprocess.CompletedProcess(argv, 0, stdout="{}", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    tick.TickSe().abandon("/r", "kanban-main")
+    assert calls == [["/x/bin/se", "agent", "interrupt", "--worktree", "/r", "--to", "label:kanban-main",
+                      "--output", "json"]]
+
+
+# ---- se still answers prompt_pending after /clear (it starts no provider turn) ----
+
+def test_tick_prompt_pending_after_clear_is_abandoned_and_sent(monkeypatch):
+    monkeypatch.setitem(tick._fresh, "ticks", 6)
+    se = FakeSe(state="idle")
+    se.pending_sends = 1
+    r, notes = go(se, summ(approved=1))
+    assert r == "fresh start + tick sent (approved=1 running=0 free=4)"
+    assert se.abandoned == [(str(config.root()), "kanban-main")]
+    assert [m[2] for m in se.sent] == [_fresh_msg()]
+    assert not notes  # no "press Enter": nothing a human can submit is held
+    assert tick._fresh == {"ticks": 1, "cleared": False}
+
+
+def test_tick_stuck_after_clear_is_an_error_and_never_clears_twice(monkeypatch):
+    monkeypatch.setitem(tick._fresh, "ticks", 6)
+    se = FakeSe(state="idle")
+    se.pending_sends = 4
+    for _ in range(2):
+        r, notes = go(se, summ(approved=1))
+        # not a "skip:": the runner records it as the tick's last error
+        assert r.startswith("send failed: kanban-main takes no prompt after /clear")
+        assert "prompt_pending" in r and not notes
+    assert len(se.cleared) == 1 and len(se.abandoned) == 2 and not se.sent
+    r, _ = go(se, summ(approved=1))  # the tab takes prompts again: first message, still no second /clear
+    assert r.startswith("fresh start + tick sent")
+    assert se.sent[-1][2] == _fresh_msg()
+    assert len(se.cleared) == 1
+
+
+def test_tick_abandon_failure_after_clear_is_an_error(monkeypatch):
+    monkeypatch.setitem(tick._fresh, "ticks", 6)
+    se = FakeSe(state="idle")
+    se.pending_sends, se.abandon_error = 1, "no interrupt"
+    r, _ = go(se, summ(approved=1))
+    assert r.startswith("send failed: kanban-main takes no prompt after /clear (no interrupt")
+    assert tick._fresh["cleared"] is True
+
+
+# ---- nothing is cleared before the notes are saved ----
+
+def test_tick_does_not_clear_without_a_notes_file(monkeypatch, notes_file):
+    # a conversation opened before the notes file existed has never written it
+    monkeypatch.setenv("KANBAN_MAIN_FRESH_EVERY", "2")
+    monkeypatch.setitem(tick._fresh, "ticks", 2)
+    notes_file.unlink()
+    se = FakeSe(state="idle")
+    for _ in range(3):
+        r, _ = go(se, summ(approved=1))
+        assert r == ("tick sent (approved=1 running=0 free=4); "
+                     "fresh start waits for kanban_data/main-agent-notes.md")
+        assert "fresh start failed" not in r  # a wait, not an error
+    assert not se.cleared
+    # every one of those ticks asks the agent to write the file
+    assert all(m[2].endswith(tick._read("save-notes-message.md")) for m in se.sent)
+    notes_file.write_text("## Standing instructions\n")
+    r, _ = go(se, summ(approved=1))
+    assert r.startswith("fresh start + tick sent")
+    assert len(se.cleared) == 1
+
+
+def test_last_tick_before_a_fresh_start_asks_to_save_notes(monkeypatch):
+    monkeypatch.setenv("KANBAN_MAIN_FRESH_EVERY", "3")
+    se = FakeSe(state="idle")
+    for _ in range(4):
+        go(se, summ(approved=1))
+    plain, ask = tick._read("tick-message.md"), tick._read("save-notes-message.md")
+    assert [m[2] for m in se.sent] == [plain, plain, plain + "\n\n" + ask, _fresh_msg()]
+    assert len(se.cleared) == 1
+
+
+def test_fresh_zero_never_asks_to_save_notes(monkeypatch):
+    monkeypatch.setenv("KANBAN_MAIN_FRESH_EVERY", "0")
+    se = FakeSe(state="idle")
+    go(se, summ(approved=1))
+    assert se.sent[0][2] == tick._read("tick-message.md")
+
+
+def test_notes_path_is_in_the_state_dir(monkeypatch, tmp_path):
+    monkeypatch.undo()
+    monkeypatch.setenv("KANBAN_AUTOPILOT_ROOT", str(tmp_path))
+    assert tick._notes_path() == tmp_path / "kanban_data" / "main-agent-notes.md"
+    assert str(tick._notes_path()).endswith(tick.NOTES)
+
+
+def test_save_notes_message_is_self_contained(monkeypatch, tmp_path):
+    # the conversation it reaches may have read an older brief: the message must carry the whole ask
+    monkeypatch.setenv("KANBAN_AUTOPILOT_ROOT", str(tmp_path))
+    ask = tick._read("save-notes-message.md")
+    assert f"{tmp_path}/kanban_data/main-agent-notes.md" in ask and "{root}" not in ask
+    assert "## Standing instructions" in ask and "## Open questions" in ask
+    assert "MAIN_AGENT.md" in ask
+    assert "main-agent-notes.md" in tick._read("tick-message.md")
+
+
+def test_brief_keeps_standing_notes():
+    brief = tick._read("MAIN_AGENT.md")
+    first = tick._read("first-message.md")
+    assert "kanban_data/main-agent-notes.md" in brief
+    assert "main-agent-notes.md" in first
+    assert "a /clear loses nothing" not in brief

@@ -1,1 +1,1 @@
-Hourly tick: do one tick of {root}/kanban_ui/autopilot/brief/MAIN_AGENT.md now (kanban projects, reconcile running entries, fill free slots across every board project).
+Hourly tick: do one tick of {root}/kanban_ui/autopilot/brief/MAIN_AGENT.md now (kanban projects, reconcile running entries, fill free slots across every board project). Keep {root}/kanban_data/main-agent-notes.md up to date, as the brief's "Notes file" section says: it is all you keep when the autopilot clears this conversation.

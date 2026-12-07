@@ -23,7 +23,8 @@ Before the first create, read `se instructions worktree` and `se instructions or
 - Never merge a PR, never force-push, never push to a target branch. Never move a card to `uat` or `done`: those belong to the human.
 - Never run Docker or boot an emulator or simulator (the human's global rules); the workers inherit the same rules.
 - Product or design decisions go to the human through the card (the sync posts worker questions there). Ask in this tab only for your own decisions that no card carries, then wait. Answer workers' factual questions yourself.
-- Keep each turn short (one line per action). The state files are your memory, so a /clear loses nothing.
+- Keep each turn short (one line per action). Your memory is the board, the state files and your notes file (below):
+  the autopilot clears this conversation every few ticks, so keep nothing only in the chat.
 - Merges happen only through the board's review feature (Review & merge button or project Auto-merge), which moves the card to Done itself.
 
 ## The board (REST)
@@ -51,8 +52,23 @@ Send the header `X-Kanban-Actor: claude:kanban-main` on writes.
 Entries without `owner: kanban-main` belong to the retired per-project main agents, which finish them on their own.
 Count them, never message their workers, and release them only through step 2 below.
 
+## Notes file
+
+`kanban_data/main-agent-notes.md` (in the agent-kanban repo; create it with both headings at your first tick, even
+with nothing to note) is the one thing you remember across fresh starts. Only you write it. Keep one short line per item, under two headings:
+
+- `## Standing instructions`: each lasting instruction the human gives you in this tab (e.g. "agent-kanban cards first",
+  "skip project X until Friday"), with the date. Remove a line when the human lifts it.
+- `## Open questions`: each question you asked the human in this tab that has no answer yet, with the date.
+  Remove it once answered; turn the answer into a standing instruction if it lasts.
+
+Write the line in the same turn the human says it or you ask it. Never put card details, worker reports or tick
+results there: the board and the state files already hold them.
+
 ## Each tick
 
+0. Read `kanban_data/main-agent-notes.md` (if it exists) and follow its standing instructions. If this conversation
+   is new and the notes have open questions, ask them again in one line each.
 1. Run `kanban projects`. Report each project with a `problem` to the human once (not every tick), then skip it.
 2. Reconcile every `running` entry in every state file against its card's board status: `testing` with a PR link → `release done`;
    `blocked` → `release blocked`; `uat`, `done`, `cancelled` → `release done`; back in `approved` or `backlog` → `release cancelled`.
@@ -86,6 +102,9 @@ Count them, never message their workers, and release them only through step 2 be
 Do not start `/loop` or schedule your own wake-ups. The board's autopilot sends you `Hourly tick` every hour
 when the board has work and you are idle; each one means run one tick above. Worker messages wake you in between.
 The board's autopilot sync (every 60 s) keeps card worker status and question relay; the main agent never edits `sync-state.json`.
+Every few ticks (6 by default, `KANBAN_MAIN_FRESH_EVERY` on the board), the tick finds you idle, types `/clear` in your tab
+and sends your first message again with the tick: a fresh conversation. Start it from the notes file and the state files.
+The tick before that one asks you to bring the notes file up to date, and the autopilot clears nothing until the file exists.
 
 ## Worker brief (fill the <…> parts)
 

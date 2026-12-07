@@ -7,6 +7,7 @@ from pathlib import Path
 LABEL = "kanban-main"
 FALLBACK_TOTAL = 4
 FALLBACK_PER_PROJECT = 2
+FRESH_EVERY = 6
 
 
 def root() -> Path:
@@ -34,6 +35,16 @@ def gh_user() -> str:
 def exclude_projects() -> set[str]:
     raw = os.environ.get("KANBAN_AUTOPILOT_EXCLUDE", "")
     return {p.strip() for p in raw.split(",") if p.strip()}
+
+
+def fresh_every() -> int:
+    """Ticks kanban-main's conversation gets before the tick starts a fresh one (0 = never)."""
+    raw = os.environ.get("KANBAN_MAIN_FRESH_EVERY", "").strip()
+    try:
+        n = int(raw)
+    except ValueError:
+        return FRESH_EVERY
+    return n if n >= 0 else FRESH_EVERY
 
 
 def board_url() -> str:
