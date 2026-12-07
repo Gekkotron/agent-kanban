@@ -1,6 +1,7 @@
 import contextlib
 import io
 import json
+import os
 import subprocess
 import unittest
 from pathlib import Path
@@ -171,6 +172,7 @@ def test_projects_rows_sort_high_priority_first(monkeypatch, tmp_path):
 def _claim_setup(monkeypatch, tmp_path, hot_cards, hot_running=(), cold_cards=()):
     monkeypatch.setenv("KANBAN_AUTOPILOT_ROOT", str(tmp_path))
     monkeypatch.setattr(kanban, "caps", lambda: (4, {}, 4))
+    monkeypatch.setattr(kanban, "se_projects", lambda: {os.path.realpath(tmp_path): "se-1"})
     projects = [
         {"id": "n", "name": "Normal", "path": str(tmp_path)},
         {"id": "h", "name": "Hot", "path": str(tmp_path), "high_priority": True},
@@ -213,6 +215,12 @@ def test_held_slot_skips_project_without_repo(monkeypatch, tmp_path):
     projects = [{"id": "n", "name": "Normal", "path": str(tmp_path)},
                 {"id": "h", "name": "Hot", "path": str(tmp_path / "missing"), "high_priority": True}]
     monkeypatch.setattr(kanban, "get", _board(projects, {"h": [{"id": "T-5"}]}))
+    assert kanban.main(["kanban", "claim", "normal", "T-9"]) == 0
+
+
+def test_held_slot_skips_project_not_registered_in_super_engineering(monkeypatch, tmp_path):
+    _claim_setup(monkeypatch, tmp_path, hot_cards=["T-5"])
+    monkeypatch.setattr(kanban, "se_projects", dict)  # the repo is on disk, super.engineering has no project for it
     assert kanban.main(["kanban", "claim", "normal", "T-9"]) == 0
 
 

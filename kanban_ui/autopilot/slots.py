@@ -177,15 +177,18 @@ def queue():
 
 def held_slots(slug, run):
     """Slugs of the high-priority projects a claim on `slug` must leave a slot for: those with Approved
-    cards, no worker running and a repo on disk. None when `slug` is itself such a project (they compete
-    on pick order) or when the board is down."""
+    cards, no worker running and a repo the autopilot can start on (on disk and registered in
+    super.engineering, the same test as the `problem` of `projects`). None when `slug` is itself such
+    a project (they compete on pick order) or when the board is down."""
     try:
-        waiting = [s for p in board_projects()
+        waiting = [(s, p["path"]) for p in board_projects()
                    if p.get("high_priority") and not run.get(s := slugify(p["name"]))
                    and os.path.isdir(p.get("path") or "") and approved_cards(p["id"])]
     except Exception as e:
         print(f"kanban: high-priority projects unavailable ({e}), no slot held", file=sys.stderr)
         return []
+    se = se_projects() if waiting else {}
+    waiting = [s for s, path in waiting if os.path.realpath(path) in se]
     return [] if slug in waiting else waiting
 
 
