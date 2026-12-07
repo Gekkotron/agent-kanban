@@ -49,7 +49,7 @@ from kanban_store import Store, STATUSES, StatusConflict, status_meta
 from kanban_store.store import DEFAULT_PROJECT_ID, LINK_TYPES, UNSET, normalize_status
 from kanban_mcp.connect import DEFAULT_ALIAS, connect as connect_mcp, detect_alias
 from kanban_mcp.policy import check_agent_may_use
-from kanban_ui import __version__, live
+from kanban_ui import __version__, agents as agents_mod, live
 from kanban_ui.autopilot.runner import AutopilotBusy, AutopilotOff, AutopilotRunner
 from kanban_ui.review import apply_review_limit, maybe_auto_review, review_refusal, submit_review
 from kanban_ui.automation import (
@@ -377,6 +377,22 @@ def _card_jobs() -> tuple[dict[str, list[str]], dict[str, list[dict[str, Any]]]]
     return running, queued
 
 
+def _worker_public(w: dict[str, Any] | None) -> dict[str, Any] | None:
+    if w is None:
+        return None
+    return {"started": w["started"], "branch": w["branch"], "worktree": w["worktree"]}
+
+
+@app.get("/api/agents")
+def get_agents() -> dict[str, Any]:
+    """Who is running: kanban-main, workers in their slots, the board's own jobs."""
+    return agents_mod.overview(
+        _store,
+        autopilot=_autopilot.status() if _autopilot else None,
+        commands=rules_status()["commands"],
+    )
+
+
 @app.get("/api/board")
 def get_board(
     project: str | None = Query(None, description="project slug"),
@@ -392,6 +408,7 @@ def get_board(
     by_status: dict[str, list[dict[str, Any]]] = {s: [] for s in STATUSES}
     tasks = _store.list_tasks(project_id=project, include_archived=include_archived)
     agents = _store.agent_statuses([t.id for t in tasks])
+    workers = agents_mod.running_slots(_store, [proj], {t.id: t for t in tasks})
     for t in tasks:
         by_status[t.status].append(
             {
@@ -414,6 +431,7 @@ def get_board(
                 # run_command jobs waiting for a slot: [{rule, position}], 1 = next
                 "queued": queued.get(t.id, []),
                 "agent": asdict(agents[t.id]) if t.id in agents else None,
+                "worker": _worker_public(workers.get(t.id)),
             }
         )
     archived_count = 0
@@ -828,7 +846,9 @@ def get_task(
     t = _store.get_task(task_id, history_limit=history_limit)
     if not t:
         raise HTTPException(404, f"task {task_id} not found")
-    return t.to_public()
+    proj = _store.get_project(t.project_id)
+    slot = agents_mod.running_slots(_store, [proj], {t.id: t}).get(t.id) if proj else None
+    return {**t.to_public(), "worker": _worker_public(slot)}
 
 
 @app.post("/api/tasks/{task_id}/review")

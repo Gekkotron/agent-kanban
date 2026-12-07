@@ -1540,6 +1540,56 @@ input.field--error {
   50% { opacity: 0.55; }
 }
 
+/* Working cards: a light travelling around the border (T-316).
+   Stale "working" reports: a still amber ring. The ring is a 2px masked
+   band on ::before, transparent except for the light, so theme backgrounds
+   and the priority stripe show through. */
+@property --trace-angle {
+  syntax: "<angle>";
+  initial-value: 0deg;
+  inherits: false;
+}
+
+.card {
+  --trace-duration: 2600ms; /* must match TRACE_MS in app.js */
+  --trace-color: #2F6FE0;
+  --trace-tail: #A9C6FA;
+  --stale-color: #d97706;
+}
+
+.card.is-working::before,
+.card.is-work-stale::before {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  border-radius: inherit;
+  padding: 2px;
+  pointer-events: none;
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+}
+
+.card.is-prio-high::before { left: -3px; }
+
+.card.is-working::before {
+  background: conic-gradient(from var(--trace-angle), transparent 0 55%, var(--trace-tail) 72%, var(--trace-color) 88%, transparent 100%);
+  animation: card-trace var(--trace-duration) linear infinite;
+  animation-delay: var(--trace-delay, 0ms);
+}
+
+.card.is-work-stale::before {
+  background: var(--stale-color);
+  opacity: 0.7;
+}
+
+/* A still ring would tint the HIGH/CRIT stripe for good: leave its side bare. */
+.card.is-prio-high.is-work-stale::before { padding-left: 0; }
+
+@keyframes card-trace {
+  to { --trace-angle: 360deg; }
+}
+
 .card.is-archived {
   opacity: 0.55;
   border-style: dashed;
@@ -2032,6 +2082,12 @@ input.field--error {
 
 @media (prefers-reduced-motion: reduce) {
   .modal__panel { animation: none; }
+  .card.is-working::before {
+    animation: none;
+    background: var(--trace-color);
+    opacity: 0.6;
+  }
+  .card.is-prio-high.is-working::before { padding-left: 0; }
 }
 
 /* Profiles */
@@ -2060,3 +2116,25 @@ input.field--error {
 .field__check { display: flex; align-items: center; gap: 8px; cursor: pointer; }
 .field__error { color: var(--red); font-size: 12px; word-break: break-word; }
 .field__check input { width: auto; padding: 0; }
+
+/* ---------------------------------------------------------- Agents panel */
+.agents-btn { font-variant-numeric: tabular-nums; }
+.agents-btn.is-needs-me { background: #d97706; color: #fff; border-color: #b45309; font-weight: 700; }
+.modal--right { justify-content: flex-end; align-items: stretch; }
+.modal--right .modal__panel { height: 100%; max-height: 100vh; border-radius: 0; width: min(520px, 96vw); }
+.agents__sec { margin-bottom: 18px; }
+.agents__sec h3 { margin: 0 0 6px; font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
+.agents__row { padding: 8px 10px; border: 1px solid var(--line, rgba(127, 127, 127, 0.3)); border-radius: 8px; margin-bottom: 6px; font-size: 13px; }
+.agents__row.is-link { cursor: pointer; }
+.agents__row.is-link:hover { border-color: var(--red); }
+.agents__row.is-link:focus-visible { border-color: var(--red); outline: 2px solid var(--red); outline-offset: 1px; }
+.agents__muted { color: var(--muted); font-variant-numeric: tabular-nums; }
+.agents__empty { color: var(--muted); font-size: 13px; }
+.agents__error { color: var(--red); font-size: 12px; word-break: break-word; }
+.agents__question { color: #d97706; font-size: 12px; margin-top: 4px; }
+.chip--elapsed {
+  background: transparent;
+  border: 1px solid rgba(46, 160, 67, 0.45);
+  color: #2ea043;
+  font-variant-numeric: tabular-nums;
+}

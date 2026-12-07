@@ -14,7 +14,7 @@ from typing import Callable
 from kanban_ui import live
 from kanban_ui.automation import rules as rules_mod
 from kanban_ui.autopilot.sync import run_sync
-from kanban_ui.autopilot.tick import run_tick
+from kanban_ui.autopilot.tick import last_main, run_tick
 
 log = logging.getLogger("kanban.autopilot")
 
@@ -52,7 +52,8 @@ class AutopilotRunner:
 
     def status(self) -> dict:
         return {"enabled": self.enabled(),
-                "tick": dict(self._st["tick"]), "sync": dict(self._st["sync"])}
+                "tick": dict(self._st["tick"]), "sync": dict(self._st["sync"]),
+                "main": last_main()}
 
     def stop(self) -> None:
         self._stopped = True
