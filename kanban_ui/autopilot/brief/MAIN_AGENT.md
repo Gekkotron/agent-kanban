@@ -31,7 +31,8 @@ Before the first create, read `se instructions worktree` and `se instructions or
 Send the header `X-Kanban-Actor: claude:kanban-main` on writes.
 
 - `kanban projects` lists every active project: `slug`, `board_id`, `repo`, `se_project` (pass it to `--project`),
-  `target`, Approved count, running workers, and a `problem` if the project can't take work.
+  `target`, Approved count, running workers, `high_priority`, and a `problem` if the project can't take work.
+- `kanban queue [--json]` lists every Approved card in pick order (step 3).
 - `GET /api/board?project_id=<board_id>`: `tasks` maps each status to a list of cards (`id` like `T-012`, `title`, `priority`, `moved_at`).
 - `GET /api/tasks/T-012`: the full card (`description`, `acceptance`, history).
 - `POST /api/tasks/T-012/move` with `{"to_status": "...", "comment": "...", "expected_from": "..."}`. Statuses: backlog, approved, analyst, in_progress, testing, uat, done, blocked, cancelled.
@@ -56,9 +57,11 @@ Count them, never message their workers, and release them only through step 2 be
    `blocked` → `release blocked`; `uat`, `done`, `cancelled` → `release done`; back in `approved` or `backlog` → `release cancelled`.
    The autopilot sync does the same every minute for finished cards (all but `approved`/`backlog`), marking
    the entry `released_by: kanban-sync`, so most entries are already released when you get here.
-3. Pick cards from every project's Approved column, most urgent first across all projects (priority critical > high > normal > low,
-   then oldest `moved_at`). For each:
+3. Run `kanban queue` and take its cards in that order: projects marked **High priority** (project dialog) first,
+   then card priority critical > high > normal > low, then oldest `moved_at`. For each:
    1. `kanban claim <slug> <card>`. Exit 3: skip to the next project's cards (or stop when the total cap is reached).
+      A high-priority project with Approved cards and no worker running holds one slot: claims on other projects get
+      exit 3 ("held for high-priority project(s) ...") until it runs a worker. Never stop a running worker to make room.
    2. Claim it on the board: move `approved → analyst` with `expected_from: "approved"` and the comment
       `main agent: claimed, starting a worktree`. If the move fails, someone else took it: `kanban drop` and skip.
    3. Fetch the full card, fill the worker brief below, and write it to a file in your scratchpad.
