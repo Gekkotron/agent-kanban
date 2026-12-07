@@ -208,6 +208,7 @@ function projectEl(p) {
     <span class="proj__mark" style="background:${escapeHTML(p.color)}">${escapeHTML((p.icon || p.name[0] || "?").toUpperCase().slice(0,2))}</span>
     <span class="proj__name">${escapeHTML(p.name)}</span>
     <span class="proj__count">${p.total_tasks || 0}</span>
+    ${p.high_priority ? `<span class="proj__prio" title="High priority">▲</span>` : ""}
     ${p.auto_merge ? `<span class="proj__auto" title="Auto-merge on">⚡</span>` : ""}
     ${p.needs_me > 0 ? `<span class="proj__needs" title="${p.needs_me} worker(s) waiting on you">❓${p.needs_me}</span>` : ""}
     <button class="proj__menu" title="Edit" aria-label="Edit">⋯</button>
@@ -1650,6 +1651,7 @@ function setMaxWorkersField(value) {
 function openNewProj() {
   editingProjId = null;
   setMaxWorkersField(null);
+  $("#p-high-priority").checked = false;
   $("#proj-modal-title").textContent = "New project";
   $("#btn-create-proj").textContent = "Create";
   $("#p-name").value = "";
@@ -1672,6 +1674,7 @@ function openEditProj(p) {
   $("#p-id").disabled = true;     // id is immutable (FK on tasks)
   $("#p-path").value = p.path || "";
   setMaxWorkersField(p.max_workers);
+  $("#p-high-priority").checked = !!p.high_priority;
   $$(".swatch").forEach(s => s.classList.toggle("is-active", s.dataset.color === p.color));
   resetSourceWizard();
   showCurrentSource(p.id);
@@ -1705,6 +1708,7 @@ async function saveProj() {
     $("#p-max-workers").focus();
     return;
   }
+  const highPriority = $("#p-high-priority").checked;
 
   // Pre-validation: types new/local require a path. Otherwise the wizard does
   // nothing and the user ends up with an empty board.
@@ -1734,7 +1738,9 @@ async function saveProj() {
   let savedId = editingProjId;
   if (editingProjId) {
     try {
-      await api("PATCH", `/api/projects/${editingProjId}`, { name, color, icon, path, max_workers: maxWorkers });
+      await api("PATCH", `/api/projects/${editingProjId}`, {
+        name, color, icon, path, max_workers: maxWorkers, high_priority: highPriority,
+      });
     } catch (e) {
       toast(`Error: ${e.message}`, "err");
       return;
@@ -1752,11 +1758,13 @@ async function saveProj() {
       toast(`Error: ${e.message}`, "err");
       return;
     }
-    if (maxWorkers !== null) {
+    if (maxWorkers !== null || highPriority) {
+      const extra = { high_priority: highPriority };
+      if (maxWorkers !== null) extra.max_workers = maxWorkers;
       try {
-        await api("PATCH", `/api/projects/${id}`, { max_workers: maxWorkers });
+        await api("PATCH", `/api/projects/${id}`, extra);
       } catch (e) {
-        toast(`Max workers: ${httpErrorMessage(e)}`, "err");
+        toast(`Project settings: ${httpErrorMessage(e)}`, "err");
       }
     }
   }

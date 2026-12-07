@@ -1602,6 +1602,11 @@ components:
             minimum: 1.0
           - type: 'null'
           title: Max Workers
+        high_priority:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: High Priority
       type: object
       title: ProjectUpdate
     SettingsUpdate:

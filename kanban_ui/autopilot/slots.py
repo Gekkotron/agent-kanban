@@ -2,6 +2,8 @@
 
   kanban projects [--json]                every active board project: board id, slug, repo, super.engineering
                                           project id, target branch, Approved count, running workers
+  kanban queue [--json]                   every Approved card in pick order: high-priority projects
+                                          first, then card priority, then oldest
   kanban status                           running workers per project and in total
   kanban claim   <slug> <card>            take a worker slot: exit 0 ok, exit 3 no slot (cap reached)
   kanban set     <slug> <card> k=v ...    update a claimed card (worktree, label, pr, ...)
@@ -9,7 +11,9 @@
   kanban drop    <slug> <card>            forget a claim whose worker never started
 
 Caps come from the board (Settings, per-project overrides), falling back to built-in defaults
-(4 total, 2 per project) when the board is down. State: <state_dir>/<slug>-main-agent-state.json,
+(4 total, 2 per project) when the board is down. A high-priority project with Approved cards and no
+worker running holds one slot of the total: `claim` refuses that slot to every other project, except
+another high-priority project with no worker running. State: <state_dir>/<slug>-main-agent-state.json,
   {"T-012": {"label", "worktree", "started", "state": "running|done|blocked|cancelled", ...}}
 Every write holds one file lock, so the caps hold across projects and agents.
 """
@@ -144,6 +148,47 @@ def caps():
         return config.FALLBACK_TOTAL, {}, config.FALLBACK_PER_PROJECT
 
 
+def board_projects():
+    """Active board projects: not archived, not in KANBAN_AUTOPILOT_EXCLUDE."""
+    return [p for p in get("/api/projects")["projects"]
+            if not p.get("archived") and p["id"] not in config.exclude_projects()]
+
+
+def approved_cards(board_id):
+    return get(f"/api/board?project_id={board_id}")["tasks"].get("approved", [])
+
+
+def card_rank(c):
+    return RANK.get(c.get("priority"), 2), c.get("moved_at") or ""
+
+
+def queue():
+    """Every Approved card in pick order: high-priority projects first, then card priority, then oldest."""
+    rows = []
+    for p in board_projects():
+        for c in approved_cards(p["id"]):
+            rows.append({"card": c["id"], "title": c.get("title", ""),
+                         "priority": c.get("priority") or "normal", "moved_at": c.get("moved_at") or "",
+                         "slug": slugify(p["name"]), "board_id": p["id"],
+                         "high_priority": bool(p.get("high_priority"))})
+    rows.sort(key=lambda r: (not r["high_priority"], *card_rank(r)))
+    return rows
+
+
+def held_slots(slug, run):
+    """Slugs of the high-priority projects a claim on `slug` must leave a slot for: those with Approved
+    cards, no worker running and a repo on disk. None when `slug` is itself such a project (they compete
+    on pick order) or when the board is down."""
+    try:
+        waiting = [s for p in board_projects()
+                   if p.get("high_priority") and not run.get(s := slugify(p["name"]))
+                   and os.path.isdir(p.get("path") or "") and approved_cards(p["id"])]
+    except Exception as e:
+        print(f"kanban: high-priority projects unavailable ({e}), no slot held", file=sys.stderr)
+        return []
+    return [] if slug in waiting else waiting
+
+
 def se_projects():
     """realpath of each primary checkout -> super.engineering project id."""
     try:
@@ -181,13 +226,12 @@ def projects(proj_caps, default_cap):
     se = se_projects()
     run = counts()
     rows = []
-    for p in get("/api/projects")["projects"]:
-        if p.get("archived") or p["id"] in config.exclude_projects():
-            continue
+    for p in board_projects():
         slug = slugify(p["name"])
         repo = p.get("path") or ""
-        approved = get(f"/api/board?project_id={p['id']}")["tasks"].get("approved", [])
-        best = min(((RANK.get(c.get("priority"), 2), c.get("moved_at") or "") for c in approved), default=(9, ""))
+        high = bool(p.get("high_priority"))
+        approved = approved_cards(p["id"])
+        best = (not high, *min((card_rank(c) for c in approved), default=(9, "")))
         problem = ""
         if not repo or not os.path.isdir(repo):
             problem = "board project has no repo path"
@@ -198,7 +242,7 @@ def projects(proj_caps, default_cap):
             "se_project": se.get(os.path.realpath(repo), "") if repo else "",
             "target": target_branch(repo) if repo and os.path.isdir(repo) else "",
             "approved": len(approved), "running": len(run.get(slug, [])),
-            "cap": proj_caps.get(slug, default_cap),
+            "cap": proj_caps.get(slug, default_cap), "high_priority": high,
             "problem": problem, "_rank": best,
         })
     rows.sort(key=lambda r: r["_rank"])
@@ -231,10 +275,22 @@ def main(argv):
             print(json.dumps(info, indent=2))
         else:
             for r in rows:
-                print(f"{r['slug']:<14} board={r['board_id']:<12} approved={r['approved']:<3} running={r['running']}/{r['cap']} "
+                print(f"{r['slug']:<14} {'HIGH ' if r['high_priority'] else ''}board={r['board_id']:<12} "
+                      f"approved={r['approved']:<3} running={r['running']}/{r['cap']} "
                       f"target={r['target'] or '-':<7} se={r['se_project'] or '-'}  {r['repo']}"
                       + (f"  !! {r['problem']}" if r["problem"] else ""))
             print(f"total: {total}/{total_cap} running, {max(0, total_cap - total)} free")
+        return 0
+
+    if cmd == "queue":
+        rows = queue()
+        if "--json" in args:
+            print(json.dumps({"queue": rows}, indent=2))
+        else:
+            for r in rows:
+                print(f"{r['slug']:<14} {r['card']:<7} {r['priority']:<8} {'HIGH ' if r['high_priority'] else ''}{r['title']}")
+            if not rows:
+                print("no Approved cards")
         return 0
 
     with locked():
@@ -268,6 +324,11 @@ def main(argv):
                 return 3
             if mine >= proj_cap:
                 print(f"no slot: {mine}/{proj_cap} workers running on {slug}")
+                return 3
+            held = held_slots(slug, c)
+            if total + len(held) >= total_cap:
+                print(f"no slot: {total}/{total_cap} workers running, the rest held for high-priority "
+                      f"project(s) {', '.join(held)}")
                 return 3
             now = datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
             d[card] = {"label": card, "started": now, "state": "running", "owner": config.LABEL}
