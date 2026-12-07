@@ -1196,10 +1196,11 @@ function renderAgentsButton(data) {
   const n = (c.workers || 0) + (c.jobs_running || 0) + (data.main && data.main.state === "working" ? 1 : 0);
   btn.textContent = `\u{1F916} ${n}`;
   btn.classList.toggle("is-needs-me", (c.needs_me || 0) > 0);
+  btn.setAttribute("aria-label", `Running agents: ${n}`);
 }
 
 function agentsRowAttrs(projectId, taskId) {
-  return taskId && projectId ? ` class="agents__row is-link" data-project="${escapeHTML(projectId)}" data-task="${escapeHTML(taskId)}"` : ` class="agents__row"`;
+  return taskId && projectId ? ` class="agents__row is-link" role="button" tabindex="0" data-project="${escapeHTML(projectId)}" data-task="${escapeHTML(taskId)}"` : ` class="agents__row"`;
 }
 
 function renderAgentsPanel(data) {
@@ -1958,6 +1959,12 @@ document.addEventListener("DOMContentLoaded", async () => {
   $$("[data-close-agents]").forEach((el) => el.addEventListener("click", closeAgentsPanel));
   $("#btn-agents").addEventListener("click", openAgentsPanel);
   $("#agents-body").addEventListener("click", onAgentsRowClick);
+  $("#agents-body").addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" && e.key !== " ") return;
+    if (!e.target.closest(".agents__row.is-link")) return;
+    e.preventDefault();
+    onAgentsRowClick(e);
+  });
   $("#btn-save-settings").addEventListener("click", saveSettings);
   $("#s-autopilot-enabled").addEventListener("change", toggleAutopilot);
   $("#btn-autopilot-tick").addEventListener("click", tickAutopilotNow);
