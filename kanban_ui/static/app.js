@@ -347,6 +347,17 @@ function agentStale(a) {
   return !isNaN(ts) && Date.now() - ts > STALE_MS;
 }
 
+// One lap of the working-card light. Must match --trace-duration in styles.css.
+const TRACE_MS = 2600;
+
+// "working" when a job, a worker or a fresh agent report is on the card;
+// "stale" when the only signal is an agent "working" report gone quiet.
+function cardWorkState(t) {
+  if ((t.running || []).length > 0 || (t.worker && t.worker.started)) return "working";
+  if (t.agent && t.agent.state === "working") return agentStale(t.agent) ? "stale" : "working";
+  return null;
+}
+
 function safeUrl(u) {
   return /^https?:\/\//i.test(u || "") ? u : "";
 }
@@ -373,6 +384,14 @@ function cardEl(t) {
   div.className = "card";
   if (t.priority === "high" || t.priority === "critical") div.classList.add("is-prio-high");
   if (t.archived_at) div.classList.add("is-archived");
+  const work = cardWorkState(t);
+  if (work === "working") {
+    div.classList.add("is-working");
+    // Shared clock: a re-rendered card picks the light up where it was.
+    div.style.setProperty("--trace-delay", `-${Date.now() % TRACE_MS}ms`);
+  } else if (work === "stale") {
+    div.classList.add("is-work-stale");
+  }
   div.dataset.taskId = t.id;
   const running = (t.running || []).length > 0;
   const age = AGE_COLUMNS.has(t.status) && t.moved_at ? ageLabel(t.moved_at) : "";
