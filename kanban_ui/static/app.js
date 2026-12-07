@@ -231,6 +231,8 @@ function projectEl(p) {
 
 // ----------------------------------------------------------- Board render
 
+let renderedProject = null;  // project whose board is on screen
+
 function render(board) {
   state.board = board;
   if (board.project) {
@@ -240,6 +242,12 @@ function render(board) {
   }
   updateNeedsMe();
   const root = $("#board");
+  // A refresh of the same project keeps where the reader was; another project
+  // opens at the top.
+  const sameProject = renderedProject === state.projectId;
+  renderedProject = state.projectId;
+  const scrollLeft = sameProject ? root.scrollLeft : 0;
+  const colScroll = sameProject ? saveColumnScroll() : new Map();
   root.innerHTML = "";
   let total = 0;
   let visible = 0;
@@ -294,8 +302,45 @@ function render(board) {
       }
     });
   }
+  root.scrollLeft = scrollLeft;
+  restoreColumnScroll(colScroll);
   // stats
   renderStats(visible, total);
+}
+
+// render() rebuilds every column, so each new list would start at the top.
+// Note, per column, the first card in view and how far it sat from the top.
+function saveColumnScroll() {
+  const saved = new Map();
+  for (const list of $$("#board .col__list")) {
+    const top = list.getBoundingClientRect().top;
+    const card = $$(".card:not(.is-hidden)", list)
+      .find(c => c.getBoundingClientRect().bottom > top);
+    saved.set(list.dataset.status, {
+      scrollTop: list.scrollTop,
+      taskId: card ? card.dataset.taskId : null,
+      offset: card ? card.getBoundingClientRect().top - top : 0,
+    });
+  }
+  return saved;
+}
+
+// Put that card back where it was, so a card added or moved above it doesn't
+// push the list down. If it has left the column, keep the old scroll offset.
+// A column read from the top stays at the top, showing what arrived there.
+function restoreColumnScroll(saved) {
+  for (const list of $$("#board .col__list")) {
+    const s = saved.get(list.dataset.status);
+    if (!s || s.scrollTop === 0) continue;
+    const card = s.taskId
+      && $$(".card:not(.is-hidden)", list).find(c => c.dataset.taskId === s.taskId);
+    if (card) {
+      list.scrollTop += card.getBoundingClientRect().top
+        - list.getBoundingClientRect().top - s.offset;
+    } else {
+      list.scrollTop = s.scrollTop;
+    }
+  }
 }
 
 function renderStats(visible, total) {
