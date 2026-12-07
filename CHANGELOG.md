@@ -49,6 +49,12 @@
 
 ### Fixed
 
+- **A click outside a dialog no longer closes it.** The task detail, New
+  task, project and Settings dialogs closed on any click on the dimmed
+  background, which threw away unsaved edits. They now close only with ×,
+  Cancel, Save or Esc. Esc in one of their text fields first leaves the
+  field; press it again to close. The read-only Agents panel still closes on
+  an outside click.
 - **A board refresh keeps your place.** Every refresh (live update, the 60 s
   safety reload, 10 s polling while offline) rebuilt the columns, so each
   column you had scrolled jumped back to the top. Each column now keeps the
