@@ -79,6 +79,7 @@
         </button>
         <div class="topbar__actions">
           <span class="live-dot" id="live-dot" data-live="off" role="img" title="Offline — polling every 10 s" aria-label="Offline — polling every 10 s"></span>
+          <button class="btn agents-btn" id="btn-agents" title="Running agents" aria-label="Running agents">🤖 0</button>
           <button class="btn btn--icon" id="btn-settings" title="Settings" aria-label="Settings">⚙</button>
           <button class="btn btn--icon automation-toggle" id="btn-automation" title="Pause automation (rules, agent launches)" aria-label="Automation">⏸</button>
           <button class="btn btn--icon claude-auth claude-auth--unknown" id="btn-claude-auth" title="Claude CLI status" aria-label="Claude auth">
@@ -266,6 +267,18 @@
         <button class="btn btn--ghost" data-close-new>Cancel</button>
         <button class="btn btn--primary" id="btn-create">Create</button>
       </footer>
+    </div>
+  </div>
+
+  <!-- ========== Agents panel ========== -->
+  <div class="modal modal--right" id="agents-modal" hidden>
+    <div class="modal__backdrop" data-close-agents></div>
+    <div class="modal__panel agents-panel">
+      <header class="modal__head">
+        <span class="task-id">Agents</span>
+        <button class="btn btn--icon" data-close-agents aria-label="Close">×</button>
+      </header>
+      <div class="modal__body" id="agents-body"></div>
     </div>
   </div>
 

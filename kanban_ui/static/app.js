@@ -318,6 +318,26 @@ function renderStats(visible, total) {
   }
 }
 
+function elapsedMin(iso) {
+  const ms = Date.now() - new Date(iso).getTime();
+  return isNaN(ms) ? 0 : Math.max(0, Math.floor(ms / 60000));
+}
+
+function elapsedLong(iso) {
+  const m = elapsedMin(iso);
+  if (m < 1) return "just now";
+  if (m < 60) return `${m} min`;
+  if (m < 1440) return `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, "0")}`;
+  return `${Math.floor(m / 1440)} d ${Math.floor((m % 1440) / 60)} h`;
+}
+
+function elapsedShort(iso) {
+  const m = elapsedMin(iso);
+  if (m < 60) return `${m}m`;
+  if (m < 1440) return `${Math.floor(m / 60)}h${String(m % 60).padStart(2, "0")}`;
+  return `${Math.floor(m / 1440)}d${Math.floor((m % 1440) / 60)}h`;
+}
+
 const AGENT_ICON = { working: "⚙", question: "❓", approval: "✋", idle: "💤", unknown: "?" };
 const CI_ICON = { pending: "⏳", success: "✓", failure: "✗" };
 const STALE_MS = 5 * 60 * 1000;
@@ -368,6 +388,7 @@ function cardEl(t) {
       ${age ? `<span class="chip chip--age" title="In this column since ${escapeHTML(localTime(t.moved_at))}">${age}</span>` : ""}
       ${t.archived_at ? `<span class="chip chip--age" title="Archived ${escapeHTML(localTime(t.archived_at))}">archived</span>` : ""}
       ${agentChipsHTML(t.agent)}
+      ${t.worker && t.worker.started ? `<span class="chip chip--elapsed" title="Worker running since ${escapeHTML(localTime(t.worker.started))}">\u23F1 ${elapsedShort(t.worker.started)}</span>` : ""}
     </div>
     <div class="card__title">${escapeHTML(t.title)}</div>
     ${t.agent && t.agent.state === "question" && t.agent.detail ? `<div class="card__question" title="${escapeHTML(t.agent.detail)}">${escapeHTML(t.agent.detail.split("\n")[0])}</div>` : ""}
@@ -570,7 +591,7 @@ async function openTaskModal(taskId) {
   $("#m-blocker").value = t.external_blocker || "";
   $("#btn-archive-task").textContent = t.archived_at ? "Unarchive" : "Archive";
   renderLinks(t.links);
-  renderWorker(t.agent);
+  renderWorker(t.agent, t.worker);
   renderReview(t);
   renderHistory(t.history, t.history_total);
   $("#m-comment").value = "";
@@ -604,7 +625,7 @@ async function reloadOpenTask(id) {
   $("#m-archived").hidden = !t.archived_at;
   $("#btn-archive-task").textContent = t.archived_at ? "Unarchive" : "Archive";
   renderLinks(t.links);
-  renderWorker(t.agent);
+  renderWorker(t.agent, t.worker);
   renderReview(t);
   renderHistory(t.history, t.history_total);
   body.scrollTop = top;
@@ -661,18 +682,21 @@ const WORKER_HINT = {
   gone: "Worker session closed.",
 };
 
-function renderWorker(a) {
+function renderWorker(a, w) {
   const field = $("#m-worker-field");
   const el = $("#m-worker");
+  if (!a && w) a = { state: "unknown" };
   if (!a) {
     field.hidden = true;
     el.innerHTML = "";
     return;
   }
-  const stale = agentStale(a) ? `<span class="worker__stale">Stale: is sync running?</span>` : "";
+  const stale = a.updated_at && agentStale(a) ? `<span class="worker__stale">Stale: is sync running?</span>` : "";
   const row = (k, v) => `<div class="worker__row"><dt>${k}</dt><dd>${v}</dd></div>`;
   const dl = [
     row("State", `<span class="worker__state worker__state--${escapeHTML(a.state)}">${AGENT_ICON[a.state] || ""} ${escapeHTML(a.state)}</span>`),
+    w && w.started ? row("Started", `${escapeHTML(localTime(w.started))} (${escapeHTML(elapsedLong(w.started))} ago)`) : "",
+    w && w.branch ? row("Branch", `<code>${escapeHTML(w.branch)}</code>`) : "",
     a.worktree ? row("Worktree", `<code>${escapeHTML(a.worktree)}</code>`) : "",
   ];
   if (a.pr_number != null) {
@@ -682,7 +706,7 @@ function renderWorker(a) {
     const ci = a.ci ? ` <span class="worker__ci worker__ci--${escapeHTML(a.ci)}">CI ${escapeHTML(a.ci)} ${CI_ICON[a.ci] || ""}</span>` : "";
     dl.push(row("PR", link + ci));
   }
-  dl.push(row("Updated", escapeHTML(localTime(a.updated_at)) + stale));
+  if (a.updated_at) dl.push(row("Updated", escapeHTML(localTime(a.updated_at)) + stale));
   const rows = [`<dl class="worker__rows">${dl.join("")}</dl>`];
   if (a.state === "question" && a.detail) {
     rows.push(`<pre class="worker__detail">${escapeHTML(a.detail)}</pre>`);
@@ -1150,6 +1174,124 @@ let loadedSettings = null;
 async function fetchSettings() {
   loadedSettings = await api("GET", "/api/settings");
   return loadedSettings;
+}
+
+// ----------------------------------------------------------- Agents panel
+
+let agentsData = null;
+let agentsClock = null;
+
+async function loadAgents() {
+  try {
+    agentsData = await api("GET", "/api/agents");
+  } catch { return; }
+  renderAgentsButton(agentsData);
+  if (!$("#agents-modal").hidden) renderAgentsPanel(agentsData);
+}
+
+function renderAgentsButton(data) {
+  const btn = $("#btn-agents");
+  if (!btn || !data) return;
+  const c = data.counts || {};
+  const n = (c.workers || 0) + (c.jobs_running || 0) + (data.main && data.main.enabled && data.main.state === "working" ? 1 : 0);
+  btn.textContent = `\u{1F916} ${n}`;
+  btn.classList.toggle("is-needs-me", (c.needs_me || 0) > 0);
+  btn.setAttribute("aria-label", `Running agents: ${n}`);
+}
+
+function agentsRowAttrs(projectId, taskId) {
+  return taskId && projectId ? ` class="agents__row is-link" role="button" tabindex="0" data-project="${escapeHTML(projectId)}" data-task="${escapeHTML(taskId)}"` : ` class="agents__row"`;
+}
+
+function renderAgentsPanel(data) {
+  const body = $("#agents-body");
+  if (!data) {
+    body.innerHTML = `<div class="agents__empty">Couldn't load agents. Retrying\u2026</div>`;
+    return;
+  }
+  const focused = document.activeElement && body.contains(document.activeElement) ? document.activeElement.dataset.task : null;
+  const m = data.main || {};
+  const t = m.tick || {};
+  const parts = [];
+  const stateTxt = !m.enabled ? "autopilot off"
+    : m.state ? `${AGENT_ICON[m.state] || ""} ${escapeHTML(m.state)}` : "not checked yet";
+  const checked = !m.enabled || !m.state_at ? ""
+    : m.state ? `checked ${escapeHTML(localTime(m.state_at))}` : `not checked since ${escapeHTML(localTime(m.state_at))}`;
+  parts.push(`<section class="agents__sec"><h3>kanban-main</h3>
+    <div class="agents__row"><span class="agents__main-state">${stateTxt}</span>${checked ? ` <span class="agents__muted">${checked}</span>` : ""}
+    ${t.last_result ? `<div class="agents__muted">${escapeHTML(t.last_result)}</div>` : ""}
+    ${t.last_error ? `<div class="agents__error">${escapeHTML(t.last_error)}</div>` : ""}</div></section>`);
+
+  const ws = data.workers || [];
+  parts.push(`<section class="agents__sec"><h3>Workers</h3>` + (ws.length ? ws.map((w) => {
+    const a = w.agent || {};
+    const icon = a.state && AGENT_ICON[a.state] ? `<span class="chip chip--agent chip--agent-${escapeHTML(a.state)}${w.stale ? " is-stale" : ""}" title="${escapeHTML(a.state)}">${AGENT_ICON[a.state]}</span>` : "";
+    const pr = a.pr_number != null && CI_ICON[a.ci] ? `<span class="chip chip--pr chip--pr-${escapeHTML(a.ci)}" title="PR #${escapeHTML(String(a.pr_number))} \u00b7 CI ${escapeHTML(a.ci)}">#${escapeHTML(String(a.pr_number))} ${CI_ICON[a.ci]}</span>` : "";
+    const q = a.state === "question" && a.detail ? `<div class="agents__question">${escapeHTML(a.detail.split("\n")[0])}</div>` : "";
+    const el = w.started ? `<span class="agents__muted" data-started="${escapeHTML(w.started)}">${escapeHTML(elapsedLong(w.started))}</span>` : "";
+    return `<div${agentsRowAttrs(w.project_id, w.task_id)}><div class="agents__line">
+      <span class="agents__muted">${escapeHTML(w.project_name || "")}</span> \u00b7 <strong>${escapeHTML(w.task_id)}</strong> \u00b7 ${escapeHTML(w.title || "")}
+      ${icon} ${el} ${pr}</div>${q}</div>`;
+  }).join("") : `<div class="agents__empty">No worker running</div>`) + `</section>`);
+
+  const js = data.jobs || [];
+  parts.push(`<section class="agents__sec"><h3>Board jobs</h3>` + (js.length ? js.map((j) => {
+    const what = j.rule === "review" ? "\u{1F50D} review" : escapeHTML(j.rule || "");
+    const st = j.status === "running"
+      ? `<span class="agents__muted" data-started="${escapeHTML(j.started_at || "")}" data-job="1">running ${j.started_at ? escapeHTML(elapsedLong(j.started_at)) : "0 min"}</span>`
+      : `<span class="agents__muted">queued #${escapeHTML(String(j.position ?? ""))}</span>`;
+    const who = j.task_id ? `<strong>${escapeHTML(j.task_id)}</strong> \u00b7 ${escapeHTML(j.title || "")}` : `<span class="agents__muted">(card deleted)</span>`;
+    return `<div${agentsRowAttrs(j.project_id, j.task_id)}><div class="agents__line">${j.project_id ? `<span class="agents__muted">${escapeHTML(projectName(j.project_id))}</span> \u00b7 ` : ""}${who} \u00b7 ${what} \u00b7 ${st}</div></div>`;
+  }).join("") : `<div class="agents__empty">No board job</div>`) + `</section>`);
+
+  body.innerHTML = parts.join("");
+  if (focused) {
+    const row = [...body.querySelectorAll("[data-task]")].find((el) => el.dataset.task === focused);
+    if (row) row.focus();
+  }
+}
+
+function projectName(id) {
+  const p = (state.projects || []).find((x) => x.id === id);
+  return p ? p.name : id;
+}
+
+function tickAgentsElapsed() {
+  $$("#agents-body [data-started]").forEach((el) => {
+    const s = el.dataset.started;
+    if (!s) return;
+    el.textContent = el.dataset.job ? `running ${elapsedLong(s)}` : elapsedLong(s);
+  });
+}
+
+async function openAgentsPanel() {
+  if (!agentsData) await loadAgents();
+  renderAgentsPanel(agentsData);
+  $("#agents-modal").hidden = false;
+  clearInterval(agentsClock);
+  agentsClock = setInterval(tickAgentsElapsed, 60000);
+  loadAgents();
+}
+
+function closeAgentsPanel() {
+  if ($("#agents-modal").hidden) return;
+  clearInterval(agentsClock);
+  agentsClock = null;
+  $("#agents-modal").hidden = true;
+  catchUpBoard();
+}
+
+async function onAgentsRowClick(e) {
+  const row = e.target.closest(".agents__row.is-link");
+  if (!row) return;
+  const { project, task } = row.dataset;
+  closeAgentsPanel();
+  if (project !== state.projectId) {
+    navigateTo(project);
+    await loadBoard();
+    renderSidebar();
+  }
+  openTaskModal(task);
 }
 
 async function openSettings() {
@@ -1631,6 +1773,12 @@ function scheduleBoardReload() {
   }, wait);
 }
 
+let liveAgentsTimer = null;
+function scheduleAgentsReload() {
+  clearTimeout(liveAgentsTimer);
+  liveAgentsTimer = setTimeout(() => { liveAgentsTimer = null; loadAgents(); }, LIVE_DEBOUNCE_MS);
+}
+
 function connectLive() {
   const proto = location.protocol === "https:" ? "wss:" : "ws:";
   let ws;
@@ -1649,6 +1797,7 @@ function connectLive() {
       setLiveDot(true);
       // Catch up on anything missed while disconnected.
       scheduleBoardReload();
+      scheduleAgentsReload();
       if (state.modalTask) reloadOpenTask(state.modalTask.id);
       return;
     }
@@ -1668,6 +1817,7 @@ function onLiveMessage(msg) {
     case "task":
     case "agent":
     case "jobs":
+      scheduleAgentsReload();
       scheduleBoardReload();  // also refreshes badges for other projects
       if (msg.id && state.modalTask && state.modalTask.id === msg.id) {
         reloadOpenTask(msg.id);
@@ -1679,6 +1829,7 @@ function onLiveMessage(msg) {
       else loadProjects();
       break;
     case "autopilot":
+      scheduleAgentsReload();
       if (!$("#settings-modal").hidden) refreshAutopilot();
       break;
   }
@@ -1708,6 +1859,7 @@ async function loadBoard() {
     || $("#new-modal").hidden === false
     || $("#proj-modal").hidden === false
     || $("#settings-modal").hidden === false
+    || $("#agents-modal").hidden === false
     || document.querySelector(".col__quickadd-form")) {
     boardDirty = true;
     return;
@@ -1815,6 +1967,15 @@ document.addEventListener("DOMContentLoaded", async () => {
   $$("[data-close-proj]").forEach((el) => el.addEventListener("click", closeNewProj));
   $$("[data-close-settings]").forEach((el) => el.addEventListener("click", closeSettings));
   $("#btn-settings").addEventListener("click", openSettings);
+  $$("[data-close-agents]").forEach((el) => el.addEventListener("click", closeAgentsPanel));
+  $("#btn-agents").addEventListener("click", openAgentsPanel);
+  $("#agents-body").addEventListener("click", onAgentsRowClick);
+  $("#agents-body").addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" && e.key !== " ") return;
+    if (!e.target.closest(".agents__row.is-link")) return;
+    e.preventDefault();
+    onAgentsRowClick(e);
+  });
   $("#btn-save-settings").addEventListener("click", saveSettings);
   $("#s-autopilot-enabled").addEventListener("change", toggleAutopilot);
   $("#btn-autopilot-tick").addEventListener("click", tickAutopilotNow);
@@ -1924,6 +2085,7 @@ document.addEventListener("DOMContentLoaded", async () => {
       closeNewModal();
       closeNewProj();
       closeSettings();
+      closeAgentsPanel();
       if (state.search) clearSearch();
       return;
     }
@@ -1991,7 +2153,8 @@ document.addEventListener("DOMContentLoaded", async () => {
   if (linked) await openTaskModal(linked.id);
 
   // Fast polling: only a fallback while the live socket is down.
-  setInterval(() => { if (!liveConnected) { loadBoard(); loadProjects(); } }, 10000);
+  loadAgents();
+  setInterval(() => { if (!liveConnected) { loadBoard(); loadProjects(); loadAgents(); } }, 10000);
   connectLive();
 
   // Safety net while connected: time-based state (stale workers, age chips),
