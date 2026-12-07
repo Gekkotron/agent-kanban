@@ -305,14 +305,38 @@ def test_foreign_owner_refused(w):
     assert w.board.comments == ["review: refused, someone/demo is not owned by Gekkotron"]
 
 
-def test_pr_closed_mid_run_comments_only(w):
-    def close():
+def test_pr_merged_mid_run_moves_done(w):
+    def merge():
         w.gh.pr_data["state"] = "MERGED"
-    w.claude.review = lambda *a: (close(), _verdict())[1]
+    w.claude.review = lambda *a: (merge(), _verdict())[1]
     assert w.run() == 0
-    assert w.gh.merges == [] and w.board.moves == []
-    assert "review: PR #7 is MERGED, nothing to do" in w.board.comments
+    assert w.gh.merges == []
+    assert w.board.moves == [("done", "✅ PR #7 was already merged", "testing")]
     assert w.git.removed
+
+
+def test_pr_already_merged_moves_done_without_checkout(w):
+    w.gh.pr_data["state"] = "MERGED"
+    assert w.run() == 0
+    assert w.git.checkouts == [] and w.gh.merges == []
+    assert w.board.moves == [("done", "✅ PR #7 was already merged", "testing")]
+
+
+def test_pr_merged_after_card_left_testing_comments_only(w):
+    def merge_and_move():
+        w.gh.pr_data["state"] = "MERGED"
+        w.board.card["status"] = "uat"
+    w.claude.review = lambda *a: (merge_and_move(), _verdict())[1]
+    assert w.run() == 0
+    assert w.board.card["status"] == "uat"
+    assert "✅ PR #7 was already merged" in w.board.comments
+
+
+def test_pr_closed_unmerged_blocks(w):
+    w.gh.pr_data["state"] = "CLOSED"
+    assert w.run() == 0
+    assert w.gh.merges == []
+    assert w.blocked == [("blocked", "review: PR #7 was closed without merging", "testing")]
 
 
 def test_unparseable_review_blocks(w):
