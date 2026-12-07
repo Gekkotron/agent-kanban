@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import itertools
 import json
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from fastapi.testclient import TestClient
@@ -88,12 +89,72 @@ def test_unknown_card_in_slot_is_skipped(client, tmp_path):
     assert client.get("/api/agents").json()["workers"] == []
 
 
-@pytest.mark.parametrize("content", ["[1,2]", "{not json"])
+@pytest.mark.parametrize("content", ["[1,2]", "{not json", b"\xff\xfe", "DIR"])
 def test_corrupt_slot_file_is_ignored(client, tmp_path, content):
-    _project("Broken")
-    _slot_file(tmp_path, "Broken", content)
+    from kanban_ui.autopilot import slots
+    pid = _project("Broken")
+    t = main._store.create_task("c", project_id=pid)
+    path = tmp_path / "kanban_data" / (slots.slugify("Broken") + slots.SUFFIX)
+    if content == "DIR":
+        path.mkdir()
+    elif isinstance(content, bytes):
+        path.write_bytes(content)
+    else:
+        path.write_text(content)
     r = client.get("/api/agents")
     assert r.status_code == 200 and r.json()["workers"] == []
+    assert client.get(f"/api/board?project={pid}").status_code == 200
+    assert client.get(f"/api/tasks/{t.id}").status_code == 200
+
+
+def test_slug_collision_cards_stay_in_own_project(client, tmp_path):
+    a, ids_a = _setup(tmp_path, "Col Proj", [{}])
+    b = _project("col-proj")
+    other = main._store.create_task("other", project_id=b)
+    body = client.get("/api/agents").json()
+    assert [w["task_id"] for w in body["workers"] if w["task_id"] in ids_a + [other.id]] == ids_a
+    assert client.get(f"/api/tasks/{other.id}").json()["worker"] is None
+    assert client.get(f"/api/tasks/{ids_a[0]}").json()["worker"] is not None
+
+
+def test_stale_question_not_counted(client, tmp_path):
+    _, ids = _setup(tmp_path, "Stale Proj", [{}])
+    client.put(f"/api/tasks/{ids[0]}/agent-status", json={"state": "question"})
+    fresh = client.get("/api/agents").json()
+    assert fresh["counts"]["needs_me"] == 1 and _mine(fresh, ids)[0]["stale"] is False
+    old = (datetime.now(timezone.utc) - timedelta(minutes=10)).isoformat(timespec="seconds")
+    with main._store._lock:
+        main._store._conn.execute("UPDATE task_agent_status SET updated_at=? WHERE task_id=?", (old, ids[0]))
+    body = client.get("/api/agents").json()
+    assert body["counts"]["needs_me"] == 0 and _mine(body, ids)[0]["stale"] is True
+
+
+def test_sort_key_tolerates_non_string_started(client, tmp_path):
+    _, ids = _setup(tmp_path, "Odd Proj", [{"started": 5}, {"started": "2026-12-07T10:00:00Z"}])
+    assert client.get("/api/agents").status_code == 200
+
+
+def _fake_autopilot(enabled, state, state_at, last_at):
+    class R:
+        def status(self):
+            return {"enabled": enabled, "main": {"state": state, "at": state_at},
+                    "tick": {"last_at": last_at, "last_result": "r", "last_error": None}}
+    return R()
+
+
+@pytest.mark.parametrize("enabled,state_at,last_at,expected", [
+    (False, "2026-12-07T10:00:00Z", "2026-12-07T10:00:05+00:00", None),
+    (True, "2026-12-07T10:00:00Z", "2026-12-07T10:05:00+00:00", None),
+    (True, "2026-12-07T10:00:00Z", "2026-12-07T10:00:05+00:00", "working"),
+    (True, "2026-12-07T10:00:00Z", None, "working"),
+])
+def test_main_state_freshness(client, enabled, state_at, last_at, expected):
+    saved, main._autopilot = main._autopilot, _fake_autopilot(enabled, "working", state_at, last_at)
+    try:
+        m = client.get("/api/agents").json()["main"]
+    finally:
+        main._autopilot = saved
+    assert m["state"] == expected and m["state_at"] == state_at and m["enabled"] is enabled
 
 
 def test_worktree_is_basename(client, tmp_path):

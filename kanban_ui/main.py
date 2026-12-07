@@ -408,7 +408,7 @@ def get_board(
     by_status: dict[str, list[dict[str, Any]]] = {s: [] for s in STATUSES}
     tasks = _store.list_tasks(project_id=project, include_archived=include_archived)
     agents = _store.agent_statuses([t.id for t in tasks])
-    workers = agents_mod.running_slots(_store, [proj])
+    workers = agents_mod.running_slots(_store, [proj], {t.id: t for t in tasks})
     for t in tasks:
         by_status[t.status].append(
             {
@@ -847,7 +847,7 @@ def get_task(
     if not t:
         raise HTTPException(404, f"task {task_id} not found")
     proj = _store.get_project(t.project_id)
-    slot = agents_mod.running_slots(_store, [proj]).get(t.id) if proj else None
+    slot = agents_mod.running_slots(_store, [proj], {t.id: t}).get(t.id) if proj else None
     return {**t.to_public(), "worker": _worker_public(slot)}
 
 

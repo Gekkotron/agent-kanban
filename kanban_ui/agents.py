@@ -7,9 +7,11 @@ from __future__ import annotations
 
 import re
 from dataclasses import asdict
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+from kanban_store.store import NEEDS_ME_STALE_SECONDS
 from kanban_ui.autopilot import config, slots
 
 _NEEDS_ME = ("question", "approval")
@@ -32,21 +34,50 @@ def _worktree(value: Any) -> str | None:
 
 
 def _project_slots(project) -> dict[str, dict]:
-    data = slots.load(slots.state_path(slots.slugify(project.name)))
+    try:
+        data = slots.load(slots.state_path(slots.slugify(project.name)))
+    except (OSError, ValueError):
+        return {}
     return {k: v for k, v in data.items() if isinstance(v, dict) and v.get("state") == "running"}
 
 
-def running_slots(store, projects=None) -> dict[str, dict]:
-    """Task id -> worker info for every running slot whose card exists in that project."""
+def running_slots(store, projects=None, known: dict | None = None) -> dict[str, dict]:
+    """Task id -> worker info for every running slot whose card exists in that project.
+
+    `known` (task id -> task) answers the card lookups without touching the store.
+    """
     out: dict[str, dict] = {}
     for p in projects if projects is not None else store.list_projects():
         for tid, s in _project_slots(p).items():
-            t = store.get_task(tid, history_limit=0)
+            t = known.get(tid) if known is not None else store.get_task(tid, history_limit=0)
             if t is None or t.project_id != p.id:
                 continue
             out[tid] = {"project_id": p.id, "title": t.title, "label": s.get("label"), "branch": s.get("branch"),
                         "worktree": _worktree(s.get("worktree")), "started": s.get("started")}
     return out
+
+
+_TICK_SLACK = timedelta(seconds=30)  # a tick stamps last_at after it read kanban-main
+
+
+def _parse(ts: Any) -> datetime | None:
+    if not isinstance(ts, str):
+        return None
+    try:
+        d = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return d if d.tzinfo else d.replace(tzinfo=timezone.utc)
+
+
+def _fresh_state(enabled: bool, main: dict, tk: dict) -> Any:
+    """kanban-main's state, unless it was not checked by the latest tick (or autopilot is off)."""
+    if not enabled:
+        return None
+    at, last = _parse(main.get("at")), _parse(tk.get("last_at"))
+    if at is not None and last is not None and at < last - _TICK_SLACK:
+        return None
+    return main.get("state")
 
 
 def _main(autopilot: dict | None, store) -> dict:
@@ -56,8 +87,9 @@ def _main(autopilot: dict | None, store) -> dict:
                 "tick": {"last_at": None, "last_result": None, "last_error": None}}
     main = autopilot.get("main") or {}
     tk = autopilot.get("tick") or {}
-    return {"label": config.LABEL, "enabled": bool(autopilot.get("enabled")),
-            "state": main.get("state"), "state_at": main.get("at"),
+    enabled = bool(autopilot.get("enabled"))
+    return {"label": config.LABEL, "enabled": enabled,
+            "state": _fresh_state(enabled, main, tk), "state_at": main.get("at"),
             "tick": {"last_at": tk.get("last_at"), "last_result": _no_paths(tk.get("last_result")),
                      "last_error": _no_paths(tk.get("last_error"))}}
 
@@ -81,19 +113,25 @@ def _jobs(store, commands: dict) -> list[dict]:
     return jobs
 
 
+def _needs_me(w: dict) -> bool:
+    return (w["agent"] or {}).get("state") in _NEEDS_ME and not w["stale"]
+
+
 def overview(store, *, autopilot: dict | None, commands: dict) -> dict:
     projects = store.list_projects()
     names = {p.id: p.name for p in projects}
     infos = running_slots(store, projects)
     agents = store.agent_statuses(list(infos))
+    cutoff = (datetime.now(timezone.utc) - timedelta(seconds=NEEDS_ME_STALE_SECONDS)).isoformat(timespec="seconds")
     workers = []
     for tid, w in infos.items():
+        a = agents.get(tid)
         workers.append({"project_id": w["project_id"], "project_name": names.get(w["project_id"]),
                         "task_id": tid, "title": w["title"], "label": w["label"],
                         "branch": w["branch"], "worktree": w["worktree"], "started": w["started"],
-                        "agent": asdict(agents[tid]) if tid in agents else None})
-    workers.sort(key=lambda w: (0 if (w["agent"] or {}).get("state") in _NEEDS_ME else 1,
-                                w["started"] or ""))
+                        "agent": asdict(a) if a else None,
+                        "stale": bool(a) and a.updated_at < cutoff})
+    workers.sort(key=lambda w: (0 if _needs_me(w) else 1, str(w["started"] or "")))
     jobs = _jobs(store, commands)
     return {
         "main": _main(autopilot, store),
@@ -102,5 +140,5 @@ def overview(store, *, autopilot: dict | None, commands: dict) -> dict:
         "counts": {"workers": len(workers),
                    "jobs_running": sum(j["status"] == "running" for j in jobs),
                    "jobs_queued": sum(j["status"] == "queued" for j in jobs),
-                   "needs_me": sum((w["agent"] or {}).get("state") in _NEEDS_ME for w in workers)},
+                   "needs_me": sum(_needs_me(w) for w in workers)},
     }
