@@ -158,7 +158,23 @@ class _Se:
 
 
 @pytest.mark.parametrize("given,expected", [("working", "working"), (None, "missing")])
-def test_tick_records_main_state(given, expected):
+def test_tick_records_main_state(given, expected, monkeypatch):
+    monkeypatch.setattr(tick, "_main", {"state": None, "at": None})
     tick._decide(True, _Se(given), lambda: {"projects": []}, lambda m: None)
     m = tick.last_main()
     assert m["state"] == expected and m["at"]
+
+
+def test_tick_text_has_no_absolute_paths(client):
+    class R:
+        def status(self):
+            return {"enabled": True, "main": {},
+                    "tick": {"last_at": "t", "last_result": "opened /x/y/z",
+                             "last_error": "se failed: [Errno 2] No such file: '/x/y/bin/se'"}}
+    saved, main._autopilot = main._autopilot, R()
+    try:
+        t = client.get("/api/agents").json()["main"]["tick"]
+    finally:
+        main._autopilot = saved
+    assert "/x/" not in json.dumps(t)
+    assert "'se'" in t["last_error"] and t["last_result"] == "opened z"

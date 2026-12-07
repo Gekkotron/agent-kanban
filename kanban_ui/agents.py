@@ -5,6 +5,7 @@ and the runner's in-memory state.
 """
 from __future__ import annotations
 
+import re
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
@@ -12,6 +13,16 @@ from typing import Any
 from kanban_ui.autopilot import config, slots
 
 _NEEDS_ME = ("question", "approval")
+
+
+_PATH = re.compile(r"/[^\s'\"]+")
+
+
+def _no_paths(text: Any) -> Any:
+    """Absolute paths in tick text become their basename (this is exposed over MCP)."""
+    if not isinstance(text, str):
+        return text
+    return _PATH.sub(lambda m: m.group(0).rstrip("/").rsplit("/", 1)[-1], text)
 
 
 def _worktree(value: Any) -> str | None:
@@ -32,7 +43,7 @@ def running_slots(store, projects=None) -> dict[str, dict]:
             t = store.get_task(tid, history_limit=0)
             if t is None or t.project_id != p.id:
                 continue
-            out[tid] = {"project_id": p.id, "label": s.get("label"), "branch": s.get("branch"),
+            out[tid] = {"project_id": p.id, "title": t.title, "label": s.get("label"), "branch": s.get("branch"),
                         "worktree": _worktree(s.get("worktree")), "started": s.get("started")}
     return out
 
@@ -46,7 +57,8 @@ def _main(autopilot: dict | None, store) -> dict:
     tk = autopilot.get("tick") or {}
     return {"label": config.LABEL, "enabled": bool(autopilot.get("enabled")),
             "state": main.get("state"), "state_at": main.get("at"),
-            "tick": {k: tk.get(k) for k in ("last_at", "last_result", "last_error")}}
+            "tick": {"last_at": tk.get("last_at"), "last_result": _no_paths(tk.get("last_result")),
+                     "last_error": _no_paths(tk.get("last_error"))}}
 
 
 def _jobs(store, commands: dict) -> list[dict]:
@@ -75,9 +87,8 @@ def overview(store, *, autopilot: dict | None, commands: dict) -> dict:
     agents = store.agent_statuses(list(infos))
     workers = []
     for tid, w in infos.items():
-        t = store.get_task(tid, history_limit=0)
         workers.append({"project_id": w["project_id"], "project_name": names.get(w["project_id"]),
-                        "task_id": tid, "title": t.title if t else None, "label": w["label"],
+                        "task_id": tid, "title": w["title"], "label": w["label"],
                         "branch": w["branch"], "worktree": w["worktree"], "started": w["started"],
                         "agent": asdict(agents[tid]) if tid in agents else None})
     workers.sort(key=lambda w: (0 if (w["agent"] or {}).get("state") in _NEEDS_ME else 1,
