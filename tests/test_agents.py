@@ -196,6 +196,16 @@ def test_agents_without_runner(client):
     assert m["tick"] == {"last_at": None, "last_result": None, "last_error": None}
 
 
+@pytest.mark.parametrize("status", ["done", "uat", "cancelled"])
+def test_finished_card_not_listed_as_running(client, tmp_path, status):
+    # the slot still says running (nobody released it yet), but the card is finished
+    pid, ids = _setup(tmp_path, "Finished " + status, [{}])
+    main._store.move_task(ids[0], status, actor="user")
+    assert _mine(client.get("/api/agents").json(), ids) == []
+    board = client.get(f"/api/board?project={pid}").json()["tasks"]
+    assert [c["worker"] for c in board[status] if c["id"] == ids[0]] == [None]
+
+
 def test_board_and_task_carry_worker(client, tmp_path):
     pid, ids = _setup(tmp_path, "Board Proj", [{}])
     plain = main._store.create_task("plain", project_id=pid)
@@ -212,7 +222,7 @@ class _Se:
         self.state = state
 
     def agent_state(self, root, label):
-        return self.state
+        return None if self.state is None else (self.state, "running")
 
     def open_tab(self, *a):
         pass
@@ -252,3 +262,23 @@ def test_tick_text_has_no_absolute_paths(client):
 def test_no_paths_only_strips_real_paths(text, expected):
     from kanban_ui.agents import _no_paths
     assert _no_paths(text) == expected
+
+
+def test_release_finished_reads_real_card_json(client, tmp_path):
+    from kanban_ui.autopilot import slots
+    pid, ids = _setup(tmp_path, "Release Proj", [{}, {}, {}])
+    done_pr, merged, working = ids
+    main._store.add_link(done_pr, "pr", "https://github.com/o/r/pull/1")
+    main._store.move_task(done_pr, "testing", actor="user")
+    main._store.move_task(merged, "done", actor="user")
+    main._store.move_task(working, "testing", actor="user")  # no PR link yet
+
+    def task(cid):
+        r = client.get(f"/api/tasks/{cid}?history_limit=0")
+        r.raise_for_status()
+        return r.json()
+
+    got = slots.release_finished(task, tmp_path / "kanban_data")
+    assert sorted(c for _, c, _ in got) == sorted([done_pr, merged])
+    left = _mine(client.get("/api/agents").json(), ids)
+    assert [w["task_id"] for w in left] == [working]

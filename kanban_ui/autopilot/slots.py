@@ -13,10 +13,12 @@ Caps come from the board (Settings, per-project overrides), falling back to buil
   {"T-012": {"label", "worktree", "started", "state": "running|done|blocked|cancelled", ...}}
 Every write holds one file lock, so the caps hold across projects and agents.
 """
+import contextlib
 import datetime
 import fcntl
 import glob
 import json
+import logging
 import os
 import re
 import subprocess
@@ -25,7 +27,13 @@ import urllib.request
 
 from kanban_ui.autopilot import config, sync
 
+log = logging.getLogger("kanban.autopilot")
+
 SUFFIX = "-main-agent-state.json"
+# MAIN_AGENT.md step 2 for finished cards (testing needs a PR link too). "back in approved or
+# backlog -> cancelled" stays with kanban-main: it claims a slot before it moves the card out of
+# approved, so a sync reading the card in that gap would release a fresh claim.
+FINISHED = {"blocked": "blocked", "uat": "done", "done": "done", "cancelled": "done"}
 RANK = {"critical": 0, "high": 1, "normal": 2, "low": 3}
 
 
@@ -56,6 +64,61 @@ def save(p, d):
 
 def running(d):
     return [k for k, v in d.items() if isinstance(v, dict) and v.get("state") == "running"]
+
+
+@contextlib.contextmanager
+def locked(state_dir=None):
+    """The one lock every slot-file write holds."""
+    d = str(state_dir or config.state_dir())
+    os.makedirs(d, exist_ok=True)
+    with open(os.path.join(d, ".kanban-slot.lock"), "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def finished_state(card):
+    """The release state for a finished card (done | blocked), None while its worker may still be on it."""
+    status = card.get("status")
+    if status == "testing":
+        has_pr = any(link.get("type") == "pr" and link.get("value") for link in card.get("links") or [])
+        return "done" if has_pr else None
+    return FINISHED.get(status)
+
+
+def release_finished(task, state_dir=None):
+    """Release every running slot whose card is finished; task(card_id) returns the board card.
+
+    The kanban-sync runs this every minute, so a slot is freed even when kanban-main never hears
+    that its worker finished. A card the board cannot return keeps its slot.
+    Returns [(slug, card, state)] for the slots it released.
+    """
+    d = str(state_dir or config.state_dir())
+    todo = {}
+    for p in sorted(glob.glob(os.path.join(d, "*" + SUFFIX))):
+        for cid in running(load(p)):
+            try:
+                state = finished_state(task(cid) or {})
+            except Exception as e:  # noqa: BLE001
+                log.warning(f"kanban-sync: {cid}: cannot read the card, slot kept: {type(e).__name__}: {e}")
+                continue
+            if state:
+                todo.setdefault(p, {})[cid] = state
+    released = []
+    if not todo:
+        return released
+    with locked(d):
+        for p, cards in todo.items():
+            data = load(p)  # re-read: kanban-main may have released or dropped it meanwhile
+            changed = False
+            for cid, state in cards.items():
+                entry = data.get(cid)
+                if isinstance(entry, dict) and entry.get("state") == "running":
+                    entry.update(state=state, released_by="kanban-sync")
+                    released.append((os.path.basename(p)[: -len(SUFFIX)], cid, state))
+                    changed = True
+            if changed:
+                save(p, data)
+    return released
 
 
 def counts():
@@ -174,9 +237,7 @@ def main(argv):
             print(f"total: {total}/{total_cap} running, {max(0, total_cap - total)} free")
         return 0
 
-    os.makedirs(str(config.state_dir()), exist_ok=True)
-    with open(os.path.join(str(config.state_dir()), ".kanban-slot.lock"), "w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    with locked():
         if cmd == "status":
             c = counts()
             total = sum(len(v) for v in c.values())

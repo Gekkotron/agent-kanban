@@ -36,7 +36,12 @@ class TickSe:
                                f"{(p.stderr or p.stdout)[:200]}")
         return p.stdout
 
-    def agent_state(self, worktree: str, label: str) -> str | None:
+    def agent_state(self, worktree: str, label: str) -> tuple[str, str | None] | None:
+        """(state, phase) of the agent with that label, None when there is none.
+
+        `state` stays "working" while the agent waits on agents it launched; `phase` says
+        whether its own turn is running or it sits idle.
+        """
         out = self._run("agents", "list", "--worktree", worktree, "--output", "json")
         try:
             data = json.loads(out)
@@ -45,7 +50,7 @@ class TickSe:
         agents = ((data or {}).get("response") or {}).get("agents") or []
         for a in agents:
             if a.get("label") == label:
-                return a.get("state") or "unknown"
+                return a.get("state") or "unknown", a.get("phase") or None
         return None
 
     def open_tab(self, worktree: str, label: str, prompt: str) -> None:
@@ -83,9 +88,12 @@ def _decide(force, se, summary, notify) -> str:
         return "skip: nothing to do (approved=0 running=0)"
     root = str(config.root())
     try:
-        state = se.agent_state(root, config.LABEL)
+        found = se.agent_state(root, config.LABEL)
     except Exception as e:
         return f"skip: super.engineering not reachable ({e})"
+    state, phase = found if found is not None else (None, None)
+    if phase == "idle":
+        state = "idle"  # its turn is over, even if se still counts agents it launched as working
     _main.update(state=state if state is not None else "missing",
                  at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
     if state is None:
@@ -101,7 +109,7 @@ def _decide(force, se, summary, notify) -> str:
         except Exception as e:
             return f"send failed: {e}"
         return f"tick sent (approved={approved} running={running} free={free})"
-    return f"skip: {config.LABEL} is {state}"
+    return f"skip: {config.LABEL} is {state}" + (f" ({phase})" if phase else "")
 
 
 def run_tick(force: bool = False, *, se: TickSe | None = None,
