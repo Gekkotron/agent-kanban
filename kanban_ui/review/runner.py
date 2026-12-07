@@ -94,9 +94,12 @@ class _Run:
 
     def _fresh_pr(self) -> dict:
         pr = self.gh.pr(self.url)
-        if pr["state"] != "OPEN":
-            self.say(f"review: PR #{pr['number']} is {pr['state']}, nothing to do")
+        if pr["state"] == "MERGED":
+            # Merged by hand or by an earlier run: the card's work is done.
+            self._move_done(f"✅ PR #{pr['number']} was already merged")
             raise _Exit(0)
+        if pr["state"] != "OPEN":
+            raise _Block(f"review: PR #{pr['number']} was closed without merging")
         if pr.get("isDraft"):
             self.say(f"review: PR #{pr['number']} is a draft, nothing to do")
             raise _Exit(0)
@@ -340,14 +343,17 @@ class _Run:
             return False
         if status != "ok":
             raise _Block(f"review: merge refused: {text[:400]}")
-        done = f"✅ merged #{pr['number']} at {reviewed[:7]}"
+        self._move_done(f"✅ merged #{pr['number']} at {reviewed[:7]}")
+        return True
+
+    def _move_done(self, done: str) -> None:
+        """Testing → Done with ``done`` as the comment; just comment if the card has left Testing."""
         try:
             if not self.board.move(self.task_id, "done", done, "testing"):
                 self.say(done)
         except Exception as e:
             log.exception("could not move the card to done")
             self.say(f"{done} (could not move the card: {e})")
-        return True
 
     def block(self, reason: str) -> None:
         if not self.board.move(self.task_id, "blocked", reason, "testing"):
