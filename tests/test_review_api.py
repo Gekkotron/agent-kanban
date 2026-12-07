@@ -9,9 +9,9 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from kanban_ui import main
+from kanban_ui import main, review
 from kanban_ui.automation import rules as rules_mod
-from kanban_ui.review import REVIEW_KEY, review_rule
+from kanban_ui.review import AUTO_KEY, REVIEW_KEY, review_rule
 
 from .conftest import wait_until
 
@@ -316,3 +316,187 @@ def test_lowering_max_reviewers_keeps_running(client, started, reviewers_reset):
     assert (REVIEW_KEY, a.id) in rules_mod._commands._running
     assert (REVIEW_KEY, b.id) in rules_mod._commands._running
     assert _queued(c.id)
+
+
+# ---- auto review from GitHub's CI (no worker status) ----------------------
+
+_prs = itertools.count(100)
+_CHECKS = {
+    "success": [{"name": "test", "state": "SUCCESS", "bucket": "pass"},
+                {"name": "lint", "state": "SKIPPED", "bucket": "skipping"}],
+    "failure": [{"name": "test", "state": "FAILURE", "bucket": "fail"},
+                {"name": "lint", "state": "SUCCESS", "bucket": "pass"}],
+    "pending": [{"name": "test", "state": "IN_PROGRESS", "bucket": "pending"},
+                {"name": "lint", "state": "SUCCESS", "bucket": "pass"}],
+    "none": [],
+}
+
+
+class _FakeGh:
+    """Stands in for adapters.Gh: only ``checks(url)``, answered per PR URL."""
+
+    def __init__(self, github):
+        self.github = github
+
+    def checks(self, url):
+        self.github.asked.append(url)
+        ci = self.github.ci.get(url, "none")
+        if ci == "error":
+            raise RuntimeError("gh pr checks failed (rc=1): network exploded")
+        return _CHECKS[ci]
+
+
+@pytest.fixture
+def github(monkeypatch):
+    """Fake GitHub: ``github.ci[url] = "success" | "failure" | "pending" | "none" | "error"``."""
+    from types import SimpleNamespace
+
+    gh = SimpleNamespace(ci={}, asked=[])
+    monkeypatch.setattr(review, "_github_client", lambda: _FakeGh(gh))
+    return gh
+
+
+def _pr_card(pid, status="testing"):
+    url = f"https://github.com/o/r/pull/{next(_prs)}"
+    t = main._store.create_task("pr link only", project_id=pid, status=status,
+                                links=[{"type": "pr", "value": url}])
+    return t, url
+
+
+def _sweep(client, only=None):
+    return client.portal.call(review.sweep_github_ci, main._store, only)
+
+
+def _mine(started, t):
+    return [j for j in started if j["task_id"] == t.id]
+
+
+def test_github_green_starts_auto_review_without_worker_status(client, started, github, auto_project):
+    t, url = _pr_card(auto_project)
+    github.ci[url] = "success"
+    assert t.id in _sweep(client)
+    assert [j["args"][-2:] for j in _mine(started, t)] == [[t.id, "auto"]]
+    assert main._store.get_agent_status(t.id) is None
+    assert main._store.rule_last_fired(AUTO_KEY, t.id, t.moved_at) is not None
+
+
+@pytest.mark.parametrize("ci", ["failure", "pending", "none", "error"])
+def test_github_not_green_starts_nothing(client, started, github, auto_project, ci):
+    t, url = _pr_card(auto_project)
+    github.ci[url] = ci
+    assert t.id not in _sweep(client)
+    assert url in github.asked
+    assert _mine(started, t) == []
+    assert main._store.rule_last_fired(AUTO_KEY, t.id, t.moved_at) is None
+
+
+def test_github_turning_green_later_is_picked_up(client, started, github, auto_project):
+    t, url = _pr_card(auto_project)
+    github.ci[url] = "pending"
+    _sweep(client)
+    assert _mine(started, t) == []
+    github.ci[url] = "success"
+    _sweep(client)
+    assert len(_mine(started, t)) == 1
+
+
+def test_github_review_once_per_stay(client, started, github, auto_project):
+    t, url = _pr_card(auto_project)
+    github.ci[url] = "success"
+    _sweep(client, t.id)
+    assert len(_mine(started, t)) == 1
+    _finish(started)
+    github.asked.clear()
+    _sweep(client)
+    assert _mine(started, t) == []
+    assert url not in github.asked  # already reviewed this stay: GitHub is not asked again
+    time.sleep(1.1)  # moved_at has one-second resolution
+    main._store.move_task(t.id, "in_progress", actor="test")
+    main._store.move_task(t.id, "testing", actor="test")
+    _sweep(client, t.id)
+    assert len(_mine(started, t)) == 1
+
+
+def test_github_sweep_skips_ineligible_cards(client, started, github, auto_project):
+    manual = f"rvm{next(_pids)}"
+    main._store.create_project(manual, manual.upper())  # auto_merge off
+    off, off_url = _pr_card(manual)
+    early, early_url = _pr_card(auto_project, status="in_progress")
+    gone, gone_url = _pr_card(auto_project)
+    main._store.archive_task(gone.id)
+    for url in (off_url, early_url, gone_url):
+        github.ci[url] = "success"
+    _sweep(client)
+    assert not {off_url, early_url, gone_url} & set(github.asked)
+    assert not [j for j in started if j["task_id"] in {off.id, early.id, gone.id}]
+
+
+def test_github_sweep_does_nothing_while_paused(client, started, github, auto_project):
+    t, url = _pr_card(auto_project)
+    github.ci[url] = "success"
+    rules_mod._status["paused"] = True
+    try:
+        assert _sweep(client) == []
+    finally:
+        rules_mod._status["paused"] = False
+    assert url not in github.asked and _mine(started, t) == []
+
+
+def test_worker_green_card_is_left_to_the_worker_trigger(client, started, github, auto_project):
+    t = _auto_card(auto_project, status="in_progress")
+    url = f"https://github.com/o/r/pull/{next(_prs)}"
+    _put_status(client, t.id, pr=url)
+    main._store.move_task(t.id, "testing", actor="test")
+    assert wait_until(lambda: len(_mine(started, t)) == 1)
+    _finish(started)
+    _sweep(client)
+    assert url not in github.asked and _mine(started, t) == []
+
+
+def test_adding_pr_link_to_testing_card_checks_github(client, started, github, auto_project):
+    t = _auto_card(auto_project)
+    url = f"https://github.com/o/r/pull/{next(_prs)}"
+    github.ci[url] = "success"
+    r = client.post(f"/api/tasks/{t.id}/links", json={"type": "pr", "value": url})
+    assert r.status_code == 201
+    assert wait_until(lambda: len(_mine(started, t)) == 1)
+    assert url in github.asked
+
+
+def test_adding_pr_link_with_red_ci_starts_nothing(client, started, github, auto_project):
+    t = _auto_card(auto_project)
+    url = f"https://github.com/o/r/pull/{next(_prs)}"
+    github.ci[url] = "failure"
+    assert client.post(f"/api/tasks/{t.id}/links", json={"type": "pr", "value": url}).status_code == 201
+    assert wait_until(lambda: url in github.asked)
+    time.sleep(0.1)
+    assert _mine(started, t) == []
+
+
+def test_adding_pr_link_uses_a_green_worker_status_at_once(client, started, github, auto_project):
+    t = _auto_card(auto_project)
+    r = client.put(f"/api/tasks/{t.id}/agent-status", json={"state": "idle", "ci": "success"})
+    assert r.status_code == 200 and _mine(started, t) == []  # no PR yet
+    url = f"https://github.com/o/r/pull/{next(_prs)}"
+    assert client.post(f"/api/tasks/{t.id}/links", json={"type": "pr", "value": url}).status_code == 201
+    assert len(_mine(started, t)) == 1  # synchronous, like a move to Testing
+
+
+def test_other_links_or_cards_outside_testing_ask_nothing(client, started, github, auto_project):
+    early = _auto_card(auto_project, status="in_progress")
+    url = f"https://github.com/o/r/pull/{next(_prs)}"
+    github.ci[url] = "success"
+    assert client.post(f"/api/tasks/{early.id}/links", json={"type": "pr", "value": url}).status_code == 201
+    t = _auto_card(auto_project)
+    assert client.post(f"/api/tasks/{t.id}/links",
+                       json={"type": "url", "value": "https://example.com/x"}).status_code == 201
+    time.sleep(0.2)
+    assert url not in github.asked
+    assert _mine(started, early) == [] and _mine(started, t) == []
+
+
+def test_github_client_failure_is_fail_closed(client, started, auto_project):
+    """The default test hook cannot make a gh client: nothing starts, nothing raises."""
+    t, _ = _pr_card(auto_project)
+    assert t.id not in _sweep(client)
+    assert _mine(started, t) == []

@@ -55,7 +55,9 @@ from kanban_mcp.connect import DEFAULT_ALIAS, connect as connect_mcp, detect_ali
 from kanban_mcp.policy import check_agent_may_use
 from kanban_ui import __version__, agents as agents_mod, live, stats as stats_mod
 from kanban_ui.autopilot.runner import AutopilotBusy, AutopilotOff, AutopilotRunner
-from kanban_ui.review import apply_review_limit, maybe_auto_review, review_refusal, submit_review
+from kanban_ui.review import (
+    apply_review_limit, check_github_soon, maybe_auto_review, review_refusal, submit_review,
+)
 from kanban_ui.automation import (
     EventFeed,
     InboxWatcher,
@@ -1097,7 +1099,7 @@ def delete_agent_status(task_id: str) -> dict[str, Any]:
 
 
 @app.post("/api/tasks/{task_id}/links", status_code=201)
-def add_link(task_id: str, req: LinkRequest) -> dict[str, Any]:
+async def add_link(task_id: str, req: LinkRequest) -> dict[str, Any]:
     try:
         added = _store.add_link(task_id, req.type, req.value)
     except KeyError:
@@ -1108,6 +1110,11 @@ def add_link(task_id: str, req: LinkRequest) -> dict[str, Any]:
     if added and task is not None:
         live.publish({"type": "task", "id": task_id,
                       "project_id": task.project_id, "action": "link"})
+        # A PR link on a Testing card counts like a move to Testing: a green
+        # worker status starts the review now, else GitHub's CI is read.
+        if (req.type == "pr" and task.status == "testing"
+                and maybe_auto_review(_store, task_id) is None):
+            check_github_soon(_store, task_id)
     return {"ok": True, "added": added}
 
 

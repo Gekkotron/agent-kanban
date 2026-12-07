@@ -39,7 +39,7 @@ Toggle theme with `t`, cycle profiles with `p`. Or pin a theme/profile via URL: 
 - **REST API + auto-generated OpenAPI** for opencode / Open WebUI / any LLM with function calling. Scripts sign their changes with `X-Kanban-Actor`.
 - Archive instead of delete: archived cards leave the board but keep their status. Links to single cards: `/t/T-042`.
 - **Statistics** (📊 in the top bar): cards finished, workers started, agent hours, PRs opened and merged for today, the last 7 and 30 days and all time, per project or overall; each number is marked exact or estimate.
-- **Review & merge**: a "Review & merge" button on Testing cards with a PR runs a headless Claude review, fixes blocking findings (max 2 rounds), merges as Gekkotron and moves the card to Done, or to Blocked with a reason. A per-project **Auto-merge** toggle does the same once CI is green; PRs that touch migrations, CI files, lockfiles or env/secret files are still reviewed and fixed but stop before the merge, left to the button.
+- **Review & merge**: a "Review & merge" button on Testing cards with a PR runs a headless Claude review, fixes blocking findings (max 2 rounds), merges as Gekkotron and moves the card to Done, or to Blocked with a reason. A per-project **Auto-merge** toggle does the same once CI is green (reported by the worker, or read from GitHub every minute for a card with a `pr` link); PRs that touch migrations, CI files, lockfiles or env/secret files are still reviewed and fixed but stop before the merge, left to the button.
 
 ## Quickstart
 

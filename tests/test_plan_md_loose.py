@@ -136,3 +136,14 @@ def test_import_idempotent(temp_store, tmp_path):
     second = import_plan_md(temp_store, "test", plan_file)
     assert first == {"created": 1, "skipped": 0}
     assert second == {"created": 0, "skipped": 1}
+
+
+def test_claude_block_step_3_links_the_pr():
+    """Step 3 tells agents to attach the PR: the review runner, the Review button,
+    slot release and worktree cleanup all read the ``pr`` link, not comments."""
+    from kanban_ui.automation import plan_md
+
+    block = plan_md.render_claude_block("proj", "Proj")
+    step3 = block.split("3. **", 1)[1].split("\n4. ", 1)[0]
+    assert 'kanban_link(task_id, "pr", "<PR URL>")' in step3
+    assert 'kanban_move(task_id, "testing"' in step3

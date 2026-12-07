@@ -91,14 +91,25 @@ automatically for every card that becomes ready.
 ### 2. Board: auto trigger
 
 `maybe_auto_review(task)` submits a review when **all** of these hold: the project has
-`auto_merge` on; the card is in `testing` and not archived; its agent status has `ci == success`
-and a PR; automation isn't paused; no review job is queued or running for it; and it hasn't
+`auto_merge` on; the card is in `testing` and not archived; it has a PR (agent status or `pr`
+link) and its CI is green, either by its agent status (`ci == success`) or by GitHub's own
+checks on that PR (below); automation isn't paused; no review job is queued or running for it; and it hasn't
 already auto-fired during this stay in Testing (a `rule_firings` row with key
 `builtin:review-auto` and anchor = the card's `moved_at`).
 
 It's called after `PUT /api/tasks/{id}/agent-status` (CI just turned green) and after any
 move into `testing` (the card arrives already green). It's also called once for every Testing
 card when a project's `auto_merge` is switched on, so cards that are already ready get picked up.
+
+**Cards without a worker status** (finished by an interactive session, PR only in a `pr` link):
+the board reads the PR's CI from GitHub itself (`gh pr checks`, the same fail-closed
+`core.ci_state`; any error counts as not green) and calls `maybe_auto_review` with that result.
+This runs every minute, on the autopilot runner's sync cadence, so a PR whose CI turns green
+later is still picked up. It runs whether the autopilot switch is on or off, because Auto-merge
+is its own opt-in. It also runs right away when a `pr` link is added to a Testing card through
+the API; a link added through the MCP server (which writes the database directly) is picked up
+by the next minute's sweep. Cards whose agent status already says green, and cards already
+auto-reviewed during this stay, are not looked up again.
 
 ### 3. The runner (`kanban_ui/review/`, Python)
 
