@@ -30,7 +30,10 @@ RERUN_GRACE_SEC = 120
 RUN_DEADLINE_SEC = 2 * 3600
 MAX_FIX_ROUNDS = 2
 STALE_POLLS = 6
-_PUSH_RACE = re.compile(r"non-fast-forward|fetch first|rejected|stale info", re.IGNORECASE)
+PUSH_OUTPUT_CHARS = 1500
+# git's own line for a ref refused because the branch moved (fetch first, non-fast-forward,
+# stale info). Matched on that line only: a pre-push hook's output may say "rejected" too.
+_PUSH_RACE = re.compile(r"^\s*! \[rejected\]", re.MULTILINE)
 _PR_URL = re.compile(r"https://github\.com/([^/]+)/([^/]+)/pull/(\d+)/?")
 
 
@@ -60,6 +63,11 @@ def _pr_url(card: dict) -> str | None:
         if link.get("type") == "pr":
             return link["value"]
     return None
+
+
+def _tail(text: str, limit: int = PUSH_OUTPUT_CHARS) -> str:
+    text = text.strip()
+    return text if len(text) <= limit else "…" + text[-limit:]
 
 
 def _findings_text(findings: list[core.Finding]) -> str:
@@ -200,6 +208,7 @@ class _Run:
             raise _Block(f"review: still not clean after {MAX_FIX_ROUNDS} fix rounds:\n{remaining}")
         self.rounds += 1
         n = self.rounds
+        self._deps()
         old = self.git.head_sha(self.wt)
         out = self.claude.fix(self.wt, brief, self.run_dir, n)
         self._usage_limit_check(out)
@@ -210,17 +219,29 @@ class _Run:
             raise _Block(f"review: fix round {n} failed: {str(out.get('result') or '')[:300]}")
         subjects = self.git.subjects(self.wt, old)
         self._check_card()
+        self._deps()  # again: the fix may have changed the lockfile
         ok, msg = self.git.push(self.wt, self.head)
         if ok:
             self.say("\n".join([f"🔧 fix round {n}:", *subjects]))
         else:
             if not _PUSH_RACE.search(msg):
-                raise _Block(f"review: push failed: {msg[:300]}")
+                # A pre-push hook prints its failing test last: keep the end, not the start.
+                raise _Block(f"review: push failed: {_tail(msg)}")
             self.push_rejections += 1
             if self.push_rejections > 1:
-                raise _Block(f"review: push rejected twice: {msg[:300]}")
+                raise _Block(f"review: push rejected twice: {_tail(msg)}")
             self.say("review: push rejected (someone pushed meanwhile); re-checking")
             self.git.refresh(self.wt, self.head)
+
+    def _deps(self) -> None:
+        """Install the checkout's dependencies; a failure is noted, the push hook decides."""
+        try:
+            ok, msg = self.git.deps(self.wt)
+        except Exception as e:
+            log.exception("dependency install crashed")
+            ok, msg = False, str(e)
+        if not ok:
+            self.say(f"review: could not install dependencies, the push may fail: {_tail(msg, 600)}")
 
     def _pick_method(self, preferred: str) -> str:
         """The preferred method if the repository allows it, else the first one it allows."""

@@ -683,6 +683,7 @@ async function openTaskModal(taskId) {
   $("#btn-archive-task").textContent = t.archived_at ? "Unarchive" : "Archive";
   renderLinks(t.links);
   renderImages(t.attachments);
+  renderApprove(t);
   renderWorker(t.agent, t.worker);
   renderReview(t);
   renderHistory(t.history, t.history_total);
@@ -718,6 +719,7 @@ async function reloadOpenTask(id) {
   $("#btn-archive-task").textContent = t.archived_at ? "Unarchive" : "Archive";
   renderLinks(t.links);
   renderImages(t.attachments);
+  renderApprove(t);
   renderWorker(t.agent, t.worker);
   renderReview(t);
   renderHistory(t.history, t.history_total);
@@ -807,6 +809,31 @@ function renderWorker(a, w) {
   if (WORKER_HINT[a.state]) rows.push(`<div class="worker__hint">${WORKER_HINT[a.state]}</div>`);
   el.innerHTML = rows.join("");
   field.hidden = false;
+}
+
+function renderApprove(t) {
+  $("#m-approve-field").hidden = t.status !== "backlog";
+  $("#btn-approve").disabled = false;
+}
+
+// The human's own Backlog → Approved, sent without an actor header so it is
+// recorded as the user, like a drag. The dialog stays open with unsaved edits kept.
+async function approveTask() {
+  const t = state.modalTask;
+  if (!t) return;
+  $("#btn-approve").disabled = true;
+  try {
+    await api("POST", `/api/tasks/${encodeURIComponent(t.id)}/move`, {
+      to_status: "approved",
+      expected_from: "backlog",
+    });
+    toast(`${t.id} → ${STATUS_TITLE.approved}`);
+  } catch (e) {
+    toast(e.message.startsWith("HTTP 409") ? `${t.id} was moved meanwhile, not approved` : `Error: ${e.message}`, "err");
+  }
+  await reloadOpenTask(t.id);
+  await loadBoard();
+  await loadProjects();
 }
 
 function taskPrUrl(t) {
@@ -2506,6 +2533,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   $("#btn-automation").addEventListener("click", toggleAutomation);
   $("#btn-automerge").addEventListener("click", toggleAutoMerge);
   $("#btn-review").addEventListener("click", reviewTask);
+  $("#btn-approve").addEventListener("click", approveTask);
   $("#btn-resume-automation").addEventListener("click", toggleAutomation);
   $("#btn-archive-task").addEventListener("click", toggleArchiveTask);
   $("#m-id").addEventListener("click", copyTaskLink);

@@ -4,6 +4,10 @@
 
 ### Added
 
+- **Approve from the card dialog.** A Backlog card's dialog shows an
+  "Approve" button that moves it to Approved, recorded as you (as a drag
+  would be). The dialog stays open and keeps unsaved edits; if the card was
+  moved in the meantime, it says so and doesn't move it.
 - **Worktree cleanup for finished cards.** After the kanban-sync releases a
   card's slot and the card reaches Done, Blocked or Cancelled, it cleans up the
   card's worktree once. It runs `se worktree delete` (never `--force`) when
@@ -57,6 +61,16 @@
   method, default `merge`), `KANBAN_REVIEW_MODEL`, `KANBAN_REVIEW_MAX_CONCURRENT` (default `1`).
 
 ### Fixed
+
+- **Review fix rounds push on repos with a pre-push hook.** The review runner's
+  checkout had no dependencies, so a hook that runs tsc, lint or tests failed
+  (`npx tsc` even fetched an unrelated package) and the card went to Blocked.
+  Before a fix round, and again before its push when the lockfile changed, the
+  runner now installs the checkout's Node dependencies with the lockfile's
+  frozen install (`npm ci`, `pnpm install --frozen-lockfile`, yarn, bun),
+  using the shared package caches. The push never uses `--no-verify`: a hook
+  that fails on a real test still blocks the card, now with the end of the
+  hook's output instead of its first 300 characters.
 
 - **A click outside a dialog no longer closes it.** The task detail, New
   task, project and Settings dialogs closed on any click on the dimmed
