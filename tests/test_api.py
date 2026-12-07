@@ -164,6 +164,16 @@ def test_http_mcp_hides_host_endpoints():
     assert not any("move_task" in op for op in main._MCP_EXCLUDED)
 
 
+def test_http_mcp_hides_settings_writes():
+    by_id = {r.unique_id: r for r in main.app.routes if hasattr(r, "unique_id")}
+    settings = [r for r in by_id.values() if getattr(r, "path", "") == "/api/settings"]
+    patch = [r for r in settings if "PATCH" in r.methods]
+    get = [r for r in settings if "GET" in r.methods]
+    assert patch and get
+    assert all(r.unique_id in main._MCP_EXCLUDED for r in patch)
+    assert not any(r.unique_id in main._MCP_EXCLUDED for r in get)
+
+
 def test_http_mcp_callers_are_agents(client):
     t = _new(client, status="testing")
     via = {"X-Kanban-Via": main.MCP_VIA}

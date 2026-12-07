@@ -104,6 +104,22 @@ def test_restore_keeps_review_jobs(started):
     assert [j["key"] for j in started] == [REVIEW_KEY]
 
 
+def test_restore_honours_stored_max_reviewers(started):
+    store = main._store
+    store.update_settings(max_reviewers=2)
+    try:
+        ts = [_card(), _card()]
+        for t in ts:
+            store.save_command_job(REVIEW_KEY, t.id, state="queued", rule_name="review",
+                                   ctx={"task_id": t.id, "mode": "button",
+                                        "project_id": "rv", "title": "x"})
+        runner = rules_mod.CommandRunner()
+        runner.restore(store, [])
+        assert sorted(j["task_id"] for j in started) == sorted(t.id for t in ts)
+    finally:
+        store.update_settings(max_reviewers=1)
+
+
 def test_review_rule_shape():
     rule = review_rule()
     assert rule["id"] == REVIEW_KEY and rule["name"] == "review"

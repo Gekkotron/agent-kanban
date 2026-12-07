@@ -205,6 +205,45 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
+  /api/settings:
+    get:
+      summary: Get Settings
+      operationId: get_settings_api_settings_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties:
+                  type: integer
+                type: object
+                title: Response Get Settings Api Settings Get
+    patch:
+      summary: Update Settings
+      operationId: update_settings_api_settings_patch
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SettingsUpdate'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties:
+                  type: integer
+                type: object
+                title: Response Update Settings Api Settings Patch
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
   /api/projects/{project_id}:
     patch:
       summary: Update Project
@@ -1382,8 +1421,41 @@ components:
           - type: boolean
           - type: 'null'
           title: Auto Merge
+        max_workers:
+          anyOf:
+          - type: integer
+            maximum: 20.0
+            minimum: 1.0
+          - type: 'null'
+          title: Max Workers
       type: object
       title: ProjectUpdate
+    SettingsUpdate:
+      properties:
+        max_workers_total:
+          anyOf:
+          - type: integer
+            maximum: 20.0
+            minimum: 1.0
+          - type: 'null'
+          title: Max Workers Total
+        max_workers_per_project:
+          anyOf:
+          - type: integer
+            maximum: 20.0
+            minimum: 1.0
+          - type: 'null'
+          title: Max Workers Per Project
+        max_reviewers:
+          anyOf:
+          - type: integer
+            maximum: 20.0
+            minimum: 1.0
+          - type: 'null'
+          title: Max Reviewers
+      additionalProperties: false
+      type: object
+      title: SettingsUpdate
     SourceGitRequest:
       properties:
         repo_url:

@@ -216,12 +216,20 @@ SETTINGS_KEYS: tuple[str, ...] = (
 )
 
 
+def env_review_max_concurrent() -> int:
+    """KANBAN_REVIEW_MAX_CONCURRENT parsed leniently: junk -> 1, clamped to 1-20."""
+    try:
+        n = int(os.environ.get("KANBAN_REVIEW_MAX_CONCURRENT") or 1)
+    except ValueError:
+        n = 1
+    return max(1, min(20, n))
+
+
 def _settings_defaults() -> dict[str, int]:
-    env = os.environ.get("KANBAN_REVIEW_MAX_CONCURRENT")
     return {
         "max_workers_total": 4,
         "max_workers_per_project": 2,
-        "max_reviewers": int(env) if env else 1,
+        "max_reviewers": env_review_max_concurrent(),
     }
 
 

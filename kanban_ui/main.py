@@ -1285,6 +1285,8 @@ _MCP_EXCLUDED = [
         # creating/repointing projects: project.path is where the agent
         # launcher runs `claude` with shell access
         or (r.path.startswith("/api/projects") and not r.methods <= {"GET", "HEAD"})
+        # board-wide agent limits are a human decision, not an agent's
+        or (r.path == "/api/settings" and not r.methods <= {"GET", "HEAD"})
     )
 ]
 

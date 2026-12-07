@@ -227,6 +227,19 @@ def test_settings_defaults(store, monkeypatch):
     assert store.get_settings()["max_reviewers"] == 3
 
 
+@pytest.mark.parametrize("env,expected", [("abc", 1), ("50", 20), ("0", 1), ("-3", 1), ("4", 4)])
+def test_settings_env_default_is_lenient(store, monkeypatch, env, expected):
+    monkeypatch.setenv("KANBAN_REVIEW_MAX_CONCURRENT", env)
+    assert store.get_settings()["max_reviewers"] == expected
+
+
+def test_stored_max_reviewers_wins_over_env(store, monkeypatch):
+    store.update_settings(max_reviewers=5)
+    for env in ("abc", "50", "0", "2"):
+        monkeypatch.setenv("KANBAN_REVIEW_MAX_CONCURRENT", env)
+        assert store.get_settings()["max_reviewers"] == 5
+
+
 def test_update_settings(store, tmp_path):
     s = store.update_settings(max_workers_total=6)
     assert s["max_workers_total"] == 6

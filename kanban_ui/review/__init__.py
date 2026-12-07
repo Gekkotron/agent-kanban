@@ -12,6 +12,7 @@ import sys
 from typing import Any, Literal
 
 from kanban_store import Store
+from kanban_store.store import env_review_max_concurrent
 from kanban_ui.automation import rules as rules_mod
 
 log = logging.getLogger("kanban.review")
@@ -31,7 +32,7 @@ def review_rule(store: Store | None = None) -> dict[str, Any]:
     if store is not None:
         max_concurrent = store.get_settings()["max_reviewers"]
     else:
-        max_concurrent = int(os.environ.get("KANBAN_REVIEW_MAX_CONCURRENT") or 1)
+        max_concurrent = env_review_max_concurrent()
     return {
         "id": REVIEW_KEY,
         "name": "review",
