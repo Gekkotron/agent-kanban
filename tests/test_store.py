@@ -175,7 +175,7 @@ def test_migration_from_v4_database(tmp_path):
     try:
         t = s.get_task("T-001")
         assert t.archived_at is None and t.title == "old"
-        assert s._conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0] == "7"
+        assert s._conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0] == "8"
         s.record_rule_firing("r", "T-001", t.moved_at)
         assert s.rule_last_fired("r", "T-001", t.moved_at) is not None
     finally:
@@ -184,7 +184,7 @@ def test_migration_from_v4_database(tmp_path):
 
 def test_migration_v7_adds_auto_merge(store, tmp_path):
     assert store._conn.execute(
-        "SELECT value FROM meta WHERE key='schema_version'").fetchone()[0] == "7"
+        "SELECT value FROM meta WHERE key='schema_version'").fetchone()[0] == "8"
     assert store.get_project("proj").auto_merge is False
 
     db = tmp_path / "v6.db"
@@ -206,7 +206,7 @@ def test_migration_v7_adds_auto_merge(store, tmp_path):
         assert "auto_merge" in cols
         assert s.get_project("p").auto_merge is False
         assert s._conn.execute(
-            "SELECT value FROM meta WHERE key='schema_version'").fetchone()[0] == "7"
+            "SELECT value FROM meta WHERE key='schema_version'").fetchone()[0] == "8"
     finally:
         s.close()
 
@@ -217,6 +217,63 @@ def test_update_project_auto_merge(store):
     assert store.update_project("proj", name="X").auto_merge is True
     assert {p.id: p.auto_merge for p in store.list_projects()}["proj"] is True
     assert store.update_project("proj", auto_merge=False).auto_merge is False
+
+
+def test_settings_defaults(store, monkeypatch):
+    monkeypatch.delenv("KANBAN_REVIEW_MAX_CONCURRENT", raising=False)
+    assert store.get_settings() == {
+        "max_workers_total": 4, "max_workers_per_project": 2, "max_reviewers": 1}
+    monkeypatch.setenv("KANBAN_REVIEW_MAX_CONCURRENT", "3")
+    assert store.get_settings()["max_reviewers"] == 3
+
+
+def test_update_settings(store, tmp_path):
+    s = store.update_settings(max_workers_total=6)
+    assert s["max_workers_total"] == 6
+    assert s["max_workers_per_project"] == 2
+    with pytest.raises(KeyError):
+        store.update_settings(bogus=1)
+    db = tmp_path / "persist.db"
+    a = Store(db)
+    a.update_settings(max_workers_total=7)
+    a.close()
+    b = Store(db)
+    try:
+        assert b.get_settings()["max_workers_total"] == 7
+    finally:
+        b.close()
+
+
+def test_project_max_workers(store):
+    assert store.get_project("proj").max_workers is None
+    assert store.update_project("proj", max_workers=3).max_workers == 3
+    assert store.update_project("proj", name="X").max_workers == 3
+    assert store.update_project("proj", max_workers=None).max_workers is None
+
+
+def test_migration_v8(tmp_path):
+    db = tmp_path / "v7.db"
+    conn = sqlite3.connect(db)
+    conn.executescript("""
+        CREATE TABLE projects (id TEXT PRIMARY KEY, name TEXT NOT NULL,
+            color TEXT NOT NULL DEFAULT '#F10D30', icon TEXT NOT NULL DEFAULT '',
+            sort_order INTEGER NOT NULL DEFAULT 0, archived INTEGER NOT NULL DEFAULT 0,
+            path TEXT, created_at TEXT NOT NULL,
+            auto_merge INTEGER NOT NULL DEFAULT 0);
+        CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        INSERT INTO meta VALUES ('schema_version', '7'), ('next_id', '1');
+        INSERT INTO projects VALUES ('p', 'P', '#000', 'P', 0, 0, NULL, '2026-01-01T00:00:00+00:00', 0);
+    """)
+    conn.commit()
+    conn.close()
+    s = Store(db)
+    try:
+        assert s._conn.execute(
+            "SELECT value FROM meta WHERE key='schema_version'").fetchone()[0] == "8"
+        assert s.get_project("p").max_workers is None
+        assert s.get_settings()["max_workers_total"] == 4
+    finally:
+        s.close()
 
 
 # ---------------------------------------------------------------------------
@@ -289,7 +346,7 @@ def test_agent_statuses_batch(store):
 def test_agent_status_migration_v6(store):
     row = store._conn.execute(
         "SELECT value FROM meta WHERE key='schema_version'").fetchone()
-    assert row["value"] == "7"
+    assert row["value"] == "8"
     assert store._conn.execute(
         "SELECT 1 FROM sqlite_master WHERE name='task_agent_status'").fetchone()
     t = store.create_task("A", project_id="proj")
