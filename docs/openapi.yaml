@@ -105,6 +105,21 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
+  /api/agents:
+    get:
+      summary: Get Agents
+      description: 'Who is running: kanban-main, workers in their slots, the board''s
+        own jobs.'
+      operationId: get_agents_api_agents_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                additionalProperties: true
+                type: object
+                title: Response Get Agents Api Agents Get
   /api/board:
     get:
       summary: Get Board

@@ -7,11 +7,19 @@ from __future__ import annotations
 import json
 import logging
 import subprocess
+import time
 from collections.abc import Callable
 
 from kanban_ui.autopilot import config, slots, sync
 
 log = logging.getLogger("kanban.autopilot")
+
+_main: dict = {"state": None, "at": None}
+
+
+def last_main() -> dict:
+    """The kanban-main state the last tick saw (None until a tick asked super.engineering)."""
+    return dict(_main)
 
 
 class TickSe:
@@ -78,6 +86,8 @@ def _decide(force, se, summary, notify) -> str:
         state = se.agent_state(root, config.LABEL)
     except Exception as e:
         return f"skip: super.engineering not reachable ({e})"
+    _main.update(state=state if state is not None else "missing",
+                 at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
     if state is None:
         try:
             se.open_tab(root, config.LABEL, _read("first-message.md"))

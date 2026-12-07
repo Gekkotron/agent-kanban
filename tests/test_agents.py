@@ -1,0 +1,164 @@
+"""GET /api/agents and worker info on cards."""
+from __future__ import annotations
+
+import itertools
+import json
+
+import pytest
+from fastapi.testclient import TestClient
+
+from kanban_ui import main
+from kanban_ui.autopilot import tick
+from kanban_ui.automation import rules as rules_mod
+from kanban_ui.review import REVIEW_KEY
+
+_n = itertools.count(1)
+
+
+@pytest.fixture
+def client(tmp_path, monkeypatch):
+    monkeypatch.setenv("KANBAN_AUTOPILOT_ROOT", str(tmp_path))
+    (tmp_path / "kanban_data").mkdir()
+    with TestClient(main.app) as c:
+        yield c
+
+
+def _project(name):
+    pid = f"ag{next(_n)}"
+    main._store.create_project(pid, name)
+    return pid
+
+
+def _slot_file(tmp_path, name, data):
+    from kanban_ui.autopilot import slots
+    p = tmp_path / "kanban_data" / (slots.slugify(name) + slots.SUFFIX)
+    p.write_text(data if isinstance(data, str) else json.dumps(data))
+
+
+def _slot(wt="/a/b/wt-1", started="2026-12-07T10:00:00Z", state="running", branch="feat/x"):
+    return {"label": "L", "branch": branch, "worktree": wt, "started": started, "state": state}
+
+
+def _setup(tmp_path, name, slots_for):
+    """slots_for: list of (slot kwargs). Creates a project with one card per slot."""
+    pid = _project(name)
+    data, ids = {}, []
+    for kw in slots_for:
+        t = main._store.create_task("card " + name, project_id=pid)
+        data[t.id] = _slot(**kw)
+        ids.append(t.id)
+    _slot_file(tmp_path, name, data)
+    return pid, ids
+
+
+def _mine(body, ids):
+    return [w for w in body["workers"] if w["task_id"] in ids]
+
+
+def test_running_worker_listed(client, tmp_path):
+    pid, ids = _setup(tmp_path, "Nidoo Web", [{}, {"state": "done"}])
+    body = client.get("/api/agents").json()
+    ws = _mine(body, ids)
+    assert len(ws) == 1
+    w = ws[0]
+    assert w["task_id"] == ids[0] and w["project_id"] == pid
+    assert w["project_name"] == "Nidoo Web" and w["title"] == "card Nidoo Web"
+    assert w["branch"] == "feat/x" and w["worktree"] == "wt-1"
+    assert w["started"] == "2026-12-07T10:00:00Z" and w["agent"] is None
+
+
+def test_worker_agent_status_and_sort(client, tmp_path):
+    _, ids = _setup(tmp_path, "Sort Proj", [{"started": "2026-12-07T09:00:00Z"},
+                                            {"started": "2026-12-07T11:00:00Z"}])
+    before = client.get("/api/agents").json()
+    assert [w["task_id"] for w in _mine(before, ids)] == ids
+    r = client.put(f"/api/tasks/{ids[1]}/agent-status", json={"state": "question"})
+    assert r.status_code == 200
+    body = client.get("/api/agents").json()
+    ws = body["workers"]
+    assert ws[0]["task_id"] == ids[1] and ws[0]["agent"]["state"] == "question"
+    assert [w["task_id"] for w in _mine(body, ids)] == [ids[1], ids[0]]
+    assert body["counts"]["needs_me"] == 1
+    assert body["counts"]["workers"] == len(ws) == 2
+
+
+def test_unknown_card_in_slot_is_skipped(client, tmp_path):
+    _project("Ghost")
+    _slot_file(tmp_path, "Ghost", {"T-99999": _slot()})
+    assert client.get("/api/agents").json()["workers"] == []
+
+
+@pytest.mark.parametrize("content", ["[1,2]", "{not json"])
+def test_corrupt_slot_file_is_ignored(client, tmp_path, content):
+    _project("Broken")
+    _slot_file(tmp_path, "Broken", content)
+    r = client.get("/api/agents")
+    assert r.status_code == 200 and r.json()["workers"] == []
+
+
+def test_worktree_is_basename(client, tmp_path):
+    _setup(tmp_path, "Base Proj", [{"wt": "/x/y/z/wt-9"}, {"wt": ""}])
+    for w in client.get("/api/agents").json()["workers"]:
+        assert "/" not in (w["worktree"] or "")
+
+
+def test_jobs_listed(client, tmp_path, monkeypatch):
+    def fake_start(self, job):
+        self._running[(job["key"], job["task_id"])] = {**job, "pid": None, "started_at": "2026-12-07T10:00:00Z"}
+
+    monkeypatch.setattr(rules_mod.CommandRunner, "_start", fake_start)
+    pid = _project("Jobs Proj")
+    t = main._store.create_task("review me", project_id=pid, status="testing")
+    rules_mod._commands._running[(REVIEW_KEY, t.id)] = {
+        "rule": "review", "key": REVIEW_KEY, "task_id": t.id, "pid": None,
+        "started_at": "2026-12-07T10:00:00Z"}
+    try:
+        body = client.get("/api/agents").json()
+    finally:
+        rules_mod._commands._running.pop((REVIEW_KEY, t.id), None)
+    job = next(j for j in body["jobs"] if j["task_id"] == t.id)
+    assert job["status"] == "running" and job["rule"] == "review"
+    assert job["started_at"] == "2026-12-07T10:00:00Z" and job["position"] is None
+    assert job["project_id"] == pid and job["title"] == "review me"
+    assert body["counts"]["jobs_running"] >= 1
+
+
+def test_agents_without_runner(client):
+    saved, main._autopilot = main._autopilot, None
+    try:  # restored before the lifespan shutdown, which stops the runner
+        r = client.get("/api/agents")
+    finally:
+        main._autopilot = saved
+    assert r.status_code == 200
+    m = r.json()["main"]
+    assert m["state"] is None and m["label"] == "kanban-main"
+    assert m["tick"] == {"last_at": None, "last_result": None, "last_error": None}
+
+
+def test_board_and_task_carry_worker(client, tmp_path):
+    pid, ids = _setup(tmp_path, "Board Proj", [{}])
+    plain = main._store.create_task("plain", project_id=pid)
+    board = client.get(f"/api/board?project={pid}").json()["tasks"]
+    cards = {c["id"]: c for col in board.values() for c in col}
+    assert cards[ids[0]]["worker"] == {"started": "2026-12-07T10:00:00Z", "branch": "feat/x", "worktree": "wt-1"}
+    assert cards[plain.id]["worker"] is None
+    assert client.get(f"/api/tasks/{ids[0]}").json()["worker"]["branch"] == "feat/x"
+    assert client.get(f"/api/tasks/{plain.id}").json()["worker"] is None
+
+
+class _Se:
+    def __init__(self, state):
+        self.state = state
+
+    def agent_state(self, root, label):
+        return self.state
+
+    def open_tab(self, *a):
+        pass
+
+
+@pytest.mark.parametrize("given,expected", [("working", "working"), (None, "missing")])
+def test_tick_records_main_state(given, expected):
+    tick._decide(True, _Se(given), lambda: {"projects": []}, lambda m: None)
+    m = tick.last_main()
+    assert m["state"] == expected and m["at"]

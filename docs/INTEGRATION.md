@@ -250,6 +250,7 @@ Key endpoints:
 | Method | Path | Purpose |
 |---|---|---|
 | GET | `/api/board?project=<id>` | board view (tasks grouped by column; each card carries `status`, `running`, `queued` (`[{rule, position}]`, 1 = next in line)); `include_archived=true` |
+| GET | `/api/agents` | who is running: `main` (kanban-main `state`, `enabled`, last `tick`), `workers` (running slots across projects, `agent` = their status; `question`/`approval` first), `jobs` (the board's running and queued jobs) and `counts`; read-only. Cards in `/api/board` and `GET /api/tasks/{id}` also carry `worker` (`{started, branch, worktree}` or `null`) |
 | GET | `/api/projects` | list of projects |
 | POST | `/api/projects` | create project |
 | PATCH | `/api/projects/{id}` | update a project; `max_workers` (1-20, or `null` to inherit the board-wide per-project limit) caps its concurrent agents |
