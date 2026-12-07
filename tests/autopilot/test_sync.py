@@ -587,6 +587,7 @@ class ReconcileTests(RunnerBase):
         self.assertEqual({k: v["state"] for k, v in st.items()},
                          {"T-1": "done", "T-2": "blocked", "T-3": "done", "T-4": "done", "T-5": "done"})
         self.assertEqual(st["T-1"]["released_by"], "kanban-sync")
+        self.assertRegex(st["T-1"]["ended"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
         self.assertEqual(st["T-1"]["worktree"], ENTRY["worktree"])  # the rest of the entry is kept
         self.assertEqual(self.state("q")["T-9"]["state"], "done")
         self.assertEqual(kanban_slots.release_finished(board.task, self.dir), [])  # idempotent

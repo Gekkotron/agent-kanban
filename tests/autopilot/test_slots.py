@@ -2,6 +2,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import subprocess
 import unittest
 from pathlib import Path
@@ -114,6 +115,8 @@ def test_claim_release_and_summary(monkeypatch, tmp_path, capsys):
     assert (info["running_total"], info["free"], info["projects"]) == (0, 2, [])
     state = json.loads((tmp_path / "kanban_data" / "alpha-main-agent-state.json").read_text())
     assert state["T-1"]["owner"] == "kanban-main"
+    assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", state["T-1"]["ended"])
+    assert "ended" not in state.get("T-2", {})
 
 
 def _board(projects, approved):
