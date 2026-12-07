@@ -137,6 +137,7 @@ Real-world flows: [`docs/USECASES.md`](docs/USECASES.md) — 11 use cases (solo 
 | `KANBAN_INBOX_DIR` | `<repo>/kanban_data/inbox` | inbox watcher folder |
 | `KANBAN_RULES_FILE` | `<repo>/kanban_data/rules.json` | automation rules |
 | `KANBAN_WEBHOOKS_FILE` | `<repo>/kanban_data/webhooks.json` | outbound webhook notifications |
+| `KANBAN_ATTACHMENTS_DIR` | `kanban_data/attachments` next to the database | images attached to cards (PNG, JPEG, GIF, WebP; 10 MB each, 20 per card) |
 | `KANBAN_AUTOMATION_INTERVAL` | `60` | rule engine interval for polling rules (sec) |
 | `KANBAN_EVENTS_INTERVAL` | `1` | how often the event feed looks for changes made by other processes (sec) |
 | `KANBAN_EVENTS_QUIET_ACTORS` | `plan-import,maintenance` | bulk writers that don't trigger webhooks or rules |

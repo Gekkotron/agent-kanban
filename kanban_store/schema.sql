@@ -1,6 +1,7 @@
 -- Kanban schema (SQLite)
 -- v2: added projects + tasks.project_id (migration in Store._migrate_v2).
 -- v7: projects.auto_merge (Store._migrate_v7; column added by migration only).
+-- v9: task_attachments (Store._migrate_v9).
 -- v8: settings table + projects.max_workers (Store._migrate_v8; column added by migration only).
 -- v5: tasks.archived_at + rule_firings + command_runs + command_jobs (Store._migrate_v5).
 
@@ -42,6 +43,20 @@ CREATE TABLE IF NOT EXISTS task_links (
     value    TEXT NOT NULL,
     PRIMARY KEY (task_id, type, value)
 );
+
+-- Images attached to a card; the bytes live on disk under
+-- Store.attachments_dir/<task_id>/<id>.<ext>, never in the database.
+CREATE TABLE IF NOT EXISTS task_attachments (
+    id          TEXT PRIMARY KEY,                    -- random hex
+    task_id     TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    filename    TEXT NOT NULL,                       -- shown name (cleaned)
+    mime        TEXT NOT NULL,                       -- image/png|jpeg|gif|webp, from the file's signature
+    size        INTEGER NOT NULL,                    -- bytes
+    created_at  TEXT NOT NULL,                       -- ISO8601
+    actor       TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_attachments_task ON task_attachments(task_id, created_at);
 
 CREATE TABLE IF NOT EXISTS task_history (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,

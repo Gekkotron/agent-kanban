@@ -40,12 +40,14 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Annotated, Any, AsyncIterator
 
-from fastapi import FastAPI, Header, HTTPException, Query, WebSocket
-from fastapi.responses import HTMLResponse
+from fastapi import FastAPI, Header, HTTPException, Query, Request, WebSocket
+from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, StrictBool, StrictInt
 
-from kanban_store import Store, STATUSES, StatusConflict, status_meta
+from kanban_store import (
+    ATTACHMENT_MAX_BYTES, AttachmentTooLarge, Store, STATUSES, StatusConflict, status_meta,
+)
 from kanban_store.store import DEFAULT_PROJECT_ID, LINK_TYPES, UNSET, normalize_status
 from kanban_mcp.connect import DEFAULT_ALIAS, connect as connect_mcp, detect_alias
 from kanban_mcp.policy import check_agent_may_use
@@ -432,6 +434,8 @@ def get_board(
                 "queued": queued.get(t.id, []),
                 "agent": asdict(agents[t.id]) if t.id in agents else None,
                 "worker": _worker_public(workers.get(t.id)),
+                # number of images on the card (the list is on GET /api/tasks/{id})
+                "attachments": len(t.attachments),
             }
         )
     archived_count = 0
@@ -1060,6 +1064,84 @@ def add_link(task_id: str, req: LinkRequest) -> dict[str, Any]:
     return {"ok": True, "added": added}
 
 
+@app.post(
+    "/api/tasks/{task_id}/attachments", status_code=201,
+    openapi_extra={"requestBody": {"required": True, "content": {
+        t: {"schema": {"type": "string", "format": "binary"}}
+        for t in ("image/png", "image/jpeg", "image/gif", "image/webp")
+    }}},
+)
+async def add_attachment(
+    task_id: str,
+    request: Request,
+    filename: str | None = Query(None, max_length=255, description="shown name of the image"),
+    x_kanban_actor: str | None = Header(None),
+    x_kanban_via: str | None = Header(None, include_in_schema=False),
+) -> dict[str, Any]:
+    """Attach an image to a card. Send the file itself as the request body
+    (PNG, JPEG, GIF or WebP, at most 10 MB); its type is read from the file."""
+    declared = request.headers.get("content-length")
+    if declared and declared.isdigit() and int(declared) > ATTACHMENT_MAX_BYTES:
+        raise HTTPException(413, f"image is over the {ATTACHMENT_MAX_BYTES // (1024 * 1024)} MB limit")
+    data = bytearray()
+    async for chunk in request.stream():
+        data += chunk
+        if len(data) > ATTACHMENT_MAX_BYTES:
+            raise HTTPException(
+                413, f"image is over the {ATTACHMENT_MAX_BYTES // (1024 * 1024)} MB limit"
+            )
+    try:
+        att = _store.add_attachment(
+            task_id, bytes(data), filename=filename,
+            actor=_actor(x_kanban_actor, x_kanban_via),
+        )
+    except KeyError:
+        raise HTTPException(404, f"task {task_id} not found")
+    except AttachmentTooLarge as e:
+        raise HTTPException(413, str(e))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    _publish_task(task_id, "attach")
+    return att
+
+
+@app.get("/api/tasks/{task_id}/attachments/{att_id}", response_class=FileResponse)
+def get_attachment(task_id: str, att_id: str) -> FileResponse:
+    found = _store.get_attachment(task_id, att_id)
+    if not found or not found[1].is_file():
+        raise HTTPException(404, f"image {att_id} not found on {task_id}")
+    meta, path = found
+    return FileResponse(
+        path,
+        media_type=meta["mime"],
+        headers={
+            "X-Content-Type-Options": "nosniff",
+            # ids are never reused, so the bytes behind a URL never change
+            "Cache-Control": "private, max-age=31536000, immutable",
+            "Content-Disposition": "inline",
+        },
+    )
+
+
+@app.delete("/api/tasks/{task_id}/attachments/{att_id}")
+def delete_attachment(
+    task_id: str, att_id: str, x_kanban_actor: str | None = Header(None),
+    x_kanban_via: str | None = Header(None, include_in_schema=False),
+) -> dict[str, Any]:
+    if not _store.delete_attachment(task_id, att_id, actor=_actor(x_kanban_actor, x_kanban_via)):
+        raise HTTPException(404, f"image {att_id} not found on {task_id}")
+    _publish_task(task_id, "detach")
+    return {"ok": True}
+
+
+def _publish_task(task_id: str, action: str) -> None:
+    _kick()
+    task = _store.get_task(task_id, history_limit=0)
+    if task is not None:
+        live.publish({"type": "task", "id": task_id,
+                      "project_id": task.project_id, "action": action})
+
+
 @app.post("/api/tasks/{task_id}/blockers")
 def set_blockers(
     task_id: str, req: BlockersRequest, x_kanban_actor: str | None = Header(None),
@@ -1359,6 +1441,8 @@ _MCP_EXCLUDED = [
         r.path.startswith("/api/system/")
         or r.path == "/api/automation/pause"
         or r.path.startswith("/api/autopilot/")
+        # raw image bytes in and out: no use as tools (kanban_get lists the paths)
+        or "/attachments" in r.path
         # write files into the project directory / store a git token
         or r.path.startswith("/api/projects/{project_id}/source")
         or r.path == "/api/projects/{project_id}/connect"

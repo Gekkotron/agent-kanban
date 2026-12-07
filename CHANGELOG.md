@@ -4,6 +4,14 @@
 
 ### Added
 
+- **Images on cards.** Paste a screenshot (Cmd/Ctrl+V) into an open card or
+  the New task dialog, drop image files on it, or use "Add image". Cards show
+  thumbnails (click for full size, x twice to remove) and the board shows an
+  image count. PNG, JPEG, GIF and WebP, checked from the file itself; 10 MB
+  each, 20 per card. Files live in `kanban_data/attachments/` next to the
+  database (`KANBAN_ATTACHMENTS_DIR` to move them); `GET /api/tasks/{id}` and
+  MCP `kanban_get` list each image's file path so agents can open it. New
+  endpoints: `POST/GET/DELETE /api/tasks/{id}/attachments[/{aid}]`.
 - **Live updates.** The board, the sidebar badges and an open card now update
   as changes happen, over a push-only WebSocket (`/ws`) that carries "what
   changed" and nothing else; the page reloads through the REST API. A small
