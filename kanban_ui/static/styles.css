@@ -1544,6 +1544,7 @@ input.field--error {
   --trace-duration: 2600ms; /* must match TRACE_MS in app.js */
   --trace-color: #2F6FE0;
   --trace-tail: #A9C6FA;
+  --trace-base: transparent; /* the steady ring under the light (dark mode only) */
   --stale-color: #d97706;
 }
 
@@ -1563,7 +1564,9 @@ input.field--error {
 .card.is-prio-high::before { left: -3px; }
 
 .card.is-working::before {
-  background: conic-gradient(from var(--trace-angle), transparent 0 55%, var(--trace-tail) 72%, var(--trace-color) 88%, transparent 100%);
+  background:
+    conic-gradient(from var(--trace-angle), transparent 0 55%, var(--trace-tail) 72%, var(--trace-color) 88%, transparent 100%),
+    var(--trace-base);
   animation: card-trace var(--trace-duration) linear infinite;
   animation-delay: var(--trace-delay, 0ms);
 }
@@ -1580,22 +1583,25 @@ input.field--error {
   to { --trace-angle: 360deg; }
 }
 
-/* Dark mode: on the navy column the blue light needs to be brighter, and
-   the band sits just outside the card's border, so all of it lies on the
-   dark column instead of half on the white card. Crisp, no blur: a blurred
-   glow read as a smudge. */
+/* Dark mode: a white card on the navy column hides a thin travelling light
+   most of the lap (T-333). So a running card gets a steady blue ring all
+   round, and a wider, brighter light travels on top of it with a near-white
+   head. The band sits just outside the card's border, so all of it lies on
+   the dark column instead of half on the white card. Crisp, no blur: a
+   blurred glow read as a smudge. */
 :root:not([data-theme="light"]) .card {
-  --trace-color: #8CCBFF;
-  --trace-tail: #3D86F5;
+  --trace-color: #EAF6FF;
+  --trace-tail: #5AAEFF;
+  --trace-base: #2F6FE0;
 }
 
 :root:not([data-theme="light"]) .card.is-working::before {
-  inset: -3px;
-  padding: 2px;
-  border-radius: calc(var(--radius-sm) + 2px);
+  inset: -4px;
+  padding: 3px;
+  border-radius: calc(var(--radius-sm) + 3px);
 }
 
-:root:not([data-theme="light"]) .card.is-prio-high.is-working::before { left: -5px; }
+:root:not([data-theme="light"]) .card.is-prio-high.is-working::before { left: -6px; }
 
 /* Cyberpunk and Horizon clip cards to their shape, which cuts off anything
    outside: draw the whole band inside the card there. */
@@ -2102,6 +2108,10 @@ input.field--error {
     opacity: 0.6;
   }
   .card.is-prio-high.is-working::before { padding-left: 0; }
+  :root:not([data-theme="light"]) .card.is-working::before {
+    background: var(--trace-base);
+    opacity: 1;
+  }
 }
 
 /* Profiles */
