@@ -113,6 +113,9 @@ button { font: inherit; }
   display: none;
 }
 .sidebar.is-collapsed .sidebar__toggle { transform: rotate(180deg); }
+/* 56px can't hold padding + mark + toggle: keep only the (centred) toggle. */
+.sidebar.is-collapsed .sidebar__head { padding: 0; justify-content: center; }
+.sidebar.is-collapsed .brand__mark { display: none; }
 .sidebar.is-collapsed .proj { padding: 8px; justify-content: center; }
 .sidebar.is-collapsed .proj-list { padding: 8px 4px; }
 
@@ -310,26 +313,45 @@ button { font: inherit; }
   flex-direction: column;
   min-width: 0;
   min-height: 0;
+  /* The topbar lays itself out from the room it actually has, which
+   * depends on the sidebar being open or collapsed (Responsive below). */
+  container: workspace / inline-size;
 }
 
 /* ============ Topbar ============ */
 
+/* The bar may wrap: a narrow window moves controls onto another row instead
+ * of pushing them past the right edge (see Responsive below). One row is still
+ * exactly --topbar-h tall: 14px + 32px controls + 13px + 1px border. */
 .topbar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 14px;
-  padding: 0 18px;
+  gap: 8px 14px;
+  padding: 14px 18px 13px;
   background: var(--bg-panel);
   border-bottom: 1px solid var(--line);
-  height: var(--topbar-h);
+  min-height: var(--topbar-h);
   flex-shrink: 0;
 }
 
+/* Both end groups only shrink when alone on a row that is still too narrow:
+ * then the title ellipsises and the action buttons wrap. */
 .topbar__left {
   display: flex;
   align-items: center;
   gap: 10px;
-  flex-shrink: 0;
+  min-width: 0;
+}
+
+/* Search, filter chips and the Auto-merge switch: one group, so it can move
+ * to its own row as a whole. */
+.topbar__tools {
+  display: flex;
+  align-items: center;
+  gap: 8px 14px;
+  flex: 1 1 auto;
+  min-width: 0;
 }
 
 .topbar__mark {
@@ -347,9 +369,14 @@ button { font: inherit; }
   margin: 0;
   letter-spacing: 0.2px;
   white-space: nowrap;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .topbar__count {
+  flex-shrink: 0;
+  white-space: nowrap;
   font-size: 12px;
   color: var(--fg-muted);
   font-feature-settings: "tnum";
@@ -401,9 +428,11 @@ button { font: inherit; }
   display: flex;
   gap: 6px;
   flex-shrink: 0;
+  min-width: 0;
 }
 
 .filter-chip {
+  flex-shrink: 0;
   height: 28px;
   padding: 0 10px;
   border-radius: 14px;
@@ -435,10 +464,13 @@ button { font: inherit; }
 
 .topbar__actions {
   display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   gap: 6px;
   margin-left: auto;
-  flex-shrink: 0;
+  min-width: 0;
 }
+.topbar__actions .btn { flex-shrink: 0; white-space: nowrap; }
 
 /* ============ Buttons ============ */
 
@@ -1178,6 +1210,34 @@ input.field--error {
 
 /* ============ Responsive ============ */
 
+/* Narrower than one full row (~1375px of title + tools + actions): title
+ * and actions on the first row, search + filters + Auto-merge on a second.
+ * A wider profile font or a long project name just above this width falls
+ * back to plain wrapping, which keeps every control on screen too. */
+@container workspace (max-width: 1379px) {
+  .topbar__actions { order: 1; }
+  .topbar__tools { order: 2; flex-basis: 100%; }
+}
+/* Cyberpunk's spaced-out fonts need ~35px more for the single row. */
+@container workspace (max-width: 1419px) {
+  [data-profile="cyberpunk"] .topbar__actions { order: 1; }
+  [data-profile="cyberpunk"] .topbar__tools { order: 2; flex-basis: 100%; }
+}
+
+/* Too narrow for search and every chip side by side (~720px): search gets
+ * its own row, the chips scroll sideways next to Auto-merge. */
+@container workspace (max-width: 759px) {
+  .topbar__tools { flex-wrap: wrap; }
+  .topbar__search { flex: 1 1 100%; max-width: none; }
+  .topbar__filters {
+    flex: 1 1 0;
+    overflow-x: auto;
+    scrollbar-width: none;
+    padding: 1px 0;
+  }
+  .topbar__filters::-webkit-scrollbar { display: none; }
+}
+
 @media (max-width: 768px) {
   .sidebar { flex-basis: var(--sidebar-w-collapsed); }
   .sidebar .sidebar__brand,
@@ -1189,13 +1249,23 @@ input.field--error {
   .sidebar .proj-archive { display: none; }
   .sidebar .proj { padding: 8px; justify-content: center; }
   .sidebar .proj-list { padding: 8px 4px; }
+  /* Always narrow here, so the expand toggle would do nothing: show the mark. */
+  .sidebar .sidebar__head { padding: 0; justify-content: center; }
+  .sidebar .brand__mark,
+  .sidebar.is-collapsed .brand__mark { display: inline-block; }
+  .sidebar .sidebar__toggle { display: none; }
 
-  .topbar { gap: 8px; padding: 0 10px; flex-wrap: wrap; height: auto; min-height: var(--topbar-h); }
-  .topbar__filters { display: none; }
-  .topbar__search { flex: 1 1 100%; max-width: none; order: 10; padding-bottom: 8px; }
+  .topbar { gap: 8px; padding: 8px 10px; }
+  .topbar__tools { gap: 8px; }
   .topbar__title { font-size: 14px; }
 
-  .col { flex: 0 0 88vw; min-width: 88vw; }
+  /* One column per screen, never wider than the room beside the sidebar
+   * (board padding 12px on each side). */
+  .col {
+    --col-phone-w: min(88vw, calc(100vw - var(--sidebar-w-collapsed) - 24px));
+    flex: 0 0 var(--col-phone-w);
+    min-width: var(--col-phone-w);
+  }
 }
 
 /* ============ Profile: CYBERPUNK ============
