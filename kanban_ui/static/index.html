@@ -81,6 +81,7 @@
         </div>
         <div class="topbar__actions">
           <span class="live-dot" id="live-dot" data-live="off" role="img" title="Offline — polling every 10 s" aria-label="Offline — polling every 10 s"></span>
+          <button class="btn btn--icon stats-btn" id="btn-stats" title="Statistics" aria-label="Statistics"><svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><rect x="2" y="8" width="3" height="6" rx="1"/><rect x="6.5" y="3" width="3" height="11" rx="1"/><rect x="11" y="6" width="3" height="8" rx="1"/></svg></button>
           <button class="btn agents-btn" id="btn-agents" data-state="idle" title="Running agents" aria-label="Running agents: 0"><span class="agents-btn__dot" aria-hidden="true"></span><span class="agents-btn__label">idle</span></button>
           <button class="btn btn--icon" id="btn-settings" title="Settings" aria-label="Settings">⚙</button>
           <button class="btn btn--icon automation-toggle" id="btn-automation" title="Pause automation (rules, agent launches)" aria-label="Automation">⏸</button>
@@ -283,6 +284,27 @@
         <button class="btn btn--ghost" data-close-new>Cancel</button>
         <button class="btn btn--primary" id="btn-create">Create</button>
       </footer>
+    </div>
+  </div>
+
+  <!-- ========== Statistics ========== -->
+  <div class="modal" id="stats-modal" hidden>
+    <div class="modal__backdrop" data-close-stats></div>
+    <div class="modal__panel stats-panel" role="dialog" aria-modal="true" aria-labelledby="stats-title">
+      <header class="modal__head">
+        <span class="task-id" id="stats-title">Statistics</span>
+        <select class="stats__project" id="stats-project" aria-label="Project">
+          <option value="">All projects</option>
+        </select>
+        <button class="btn btn--icon" data-close-stats aria-label="Close">×</button>
+      </header>
+      <div class="stats__periods" id="stats-periods" role="tablist" aria-label="Period">
+        <button class="stats__period" role="tab" data-period="today">Today</button>
+        <button class="stats__period" role="tab" data-period="7d">Last 7 days</button>
+        <button class="stats__period" role="tab" data-period="30d">Last 30 days</button>
+        <button class="stats__period" role="tab" data-period="all">All time</button>
+      </div>
+      <div class="modal__body" id="stats-body"></div>
     </div>
   </div>
 

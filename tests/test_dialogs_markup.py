@@ -11,7 +11,7 @@ from kanban_ui import main
 # Dialogs holding editable fields: an outside click would throw the edits away.
 FORM_DIALOGS = ["modal", "new-modal", "proj-modal", "settings-modal"]
 # Read-only side panel: closing it on an outside click loses nothing.
-OUTSIDE_CLICK_CLOSES = ["agents-modal"]
+OUTSIDE_CLICK_CLOSES = ["agents-modal", "stats-modal"]
 
 
 class _Backdrops(HTMLParser):
@@ -51,3 +51,12 @@ def test_form_dialog_backdrop_does_not_close(backdrops, dialog):
 @pytest.mark.parametrize("dialog", OUTSIDE_CLICK_CLOSES)
 def test_read_only_panel_backdrop_still_closes(backdrops, dialog):
     assert any(k.startswith("data-close") for k in backdrops[dialog])
+
+
+def test_stats_button_and_dialog_present():
+    with TestClient(main.app) as c:
+        html = c.get("/").text
+    assert 'id="btn-stats"' in html
+    assert 'id="stats-modal"' in html
+    assert 'id="stats-body"' in html
+    assert "data-close-stats" in html
