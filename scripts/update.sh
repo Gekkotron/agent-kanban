@@ -35,7 +35,10 @@ update_wait_seconds() {
 wait_for_board() {
     local port="$1" wait="$2" url deadline tries=0
     url="http://127.0.0.1:${port}/api/projects"
-    deadline=$((SECONDS + wait))
+    # SECONDS counts whole seconds and ticks on the wall clock's second
+    # boundaries, so SECONDS + wait can be up to 1 s short. The extra second
+    # makes the wait at least <wait> s (and under <wait> + 1 s, plus one poll).
+    deadline=$((SECONDS + wait + 1))
     printf 'Waiting for the board on port %s (up to %s s)…' "${port}" "${wait}"
     while true; do
         if curl -sf --max-time 2 -o /dev/null "${url}"; then
