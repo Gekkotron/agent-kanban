@@ -81,17 +81,13 @@
         </div>
         <div class="topbar__actions">
           <span class="live-dot" id="live-dot" data-live="off" role="img" title="Offline — polling every 10 s" aria-label="Offline — polling every 10 s"></span>
-          <button class="btn agents-btn" id="btn-agents" title="Running agents" aria-label="Running agents">🤖 0</button>
+          <button class="btn agents-btn" id="btn-agents" data-state="idle" title="Running agents" aria-label="Running agents: 0"><span class="agents-btn__dot" aria-hidden="true"></span><span class="agents-btn__label">idle</span></button>
           <button class="btn btn--icon" id="btn-settings" title="Settings" aria-label="Settings">⚙</button>
           <button class="btn btn--icon automation-toggle" id="btn-automation" title="Pause automation (rules, agent launches)" aria-label="Automation">⏸</button>
-          <button class="btn btn--icon claude-auth claude-auth--unknown" id="btn-claude-auth" title="Claude CLI status" aria-label="Claude auth">
-            <span class="claude-auth__mark">C</span>
-          </button>
-          <button class="btn btn--icon" id="btn-profile" title="Switch theme profile (p)" aria-label="Profile">◇</button>
           <button class="btn btn--icon" id="btn-theme" title="Toggle theme (t)" aria-label="Theme">◐</button>
-          <button class="btn btn--icon" id="btn-density" title="Card density (d)" aria-label="Density">≡</button>
-          <button class="btn btn--ghost" id="btn-snapshot" title="Snapshot board → snapshots/">Snapshot</button>
-          <button class="btn btn--ghost" id="btn-refresh" title="Refresh (r)" aria-label="Refresh">↻</button>
+          <button class="btn btn--icon claude-auth claude-auth--unknown" id="btn-claude-auth" title="Claude CLI status" aria-label="Claude CLI needs attention" hidden>
+            <span class="claude-auth__mark">C!</span>
+          </button>
           <button class="btn btn--primary" id="btn-new" title="New task (n)">+ Task</button>
         </div>
       </header>
@@ -293,6 +289,16 @@
         <button class="btn btn--icon" data-close-settings aria-label="Close">×</button>
       </header>
       <div class="modal__body">
+        <div class="field">
+          <label for="s-profile">Theme style</label>
+          <select id="s-profile"></select>
+          <span class="field__hint">Applies immediately. Shortcut: p.</span>
+        </div>
+        <div class="field">
+          <label>Board</label>
+          <div><button type="button" class="btn btn--ghost" id="btn-settings-snapshot">Snapshot board</button></div>
+          <span class="field__hint">Saves the current board to snapshots/.</span>
+        </div>
         <div class="field">
           <label for="s-max-total">Workers in total</label>
           <input type="number" id="s-max-total" min="1" max="20" step="1" />

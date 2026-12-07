@@ -27,7 +27,7 @@ Toggle theme with `t`, cycle profiles with `p`. Or pin a theme/profile via URL: 
 
 - 9 workflow columns: Backlog → Approved → Analyst → In progress → Testing → UAT → Done, plus Blocked / Cancelled.
 - Multiple projects in one DB, URL-routed (`/p/{slug}`), each with optional Claude Code-project directory binding.
-- Light/dark theme switcher (`t`), density toggle (`d`), collapsible columns, sidebar.
+- Light/dark theme switcher (`t`), theme styles (`p`, also in Settings), collapsible columns, sidebar.
 - Search + filter chips, keyboard shortcuts (`/`, `n`, `r`, `\`, `Esc`).
 - Inbox watcher: drop a `.md` into `kanban_data/inbox/`, get a card in 5 sec. Point `KANBAN_INBOX_DIR` at any folder you like — even `~/.claude/projects/<proj>/memory/inbox/` for Claude session captures.
 - PLAN.md import (loose-mode parser, one-shot): any `## Section` → cards in backlog with section-name in description.

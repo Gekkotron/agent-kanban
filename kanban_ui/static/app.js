@@ -20,7 +20,6 @@ const STATUS_TITLE = {
 };
 
 const LS = {
-  DENSITY: "kb.density",
   SIDEBAR: "kb.sidebar",
   COLLAPSED_COLS: "kb.collapsedCols",
   EXPANDED_COLS: "kb.expandedCols",
@@ -46,7 +45,6 @@ const state = {
   board: { columns: [], tasks: {} },
   search: "",
   filters: new Set(),              // 'prio:high', 'blocked', 'assignee:claude', ...
-  density: localStorage.getItem(LS.DENSITY) || "comfortable",
   theme: document.documentElement.getAttribute("data-theme") || "dark",
   sidebarCollapsed: localStorage.getItem(LS.SIDEBAR) === "collapsed",
   collapsedCols: _loadJSON(LS.COLLAPSED_COLS),
@@ -293,8 +291,6 @@ function render(board) {
       }
     });
   }
-  // density
-  root.classList.toggle("is-compact", state.density === "compact");
   // stats
   renderStats(visible, total);
 }
@@ -1322,6 +1318,9 @@ async function openSettings() {
   }
   for (const [k, sel] of Object.entries(SETTINGS_FIELDS)) $(sel).value = loadedSettings[k];
   $("#s-autopilot-enabled").checked = !!loadedSettings.autopilot_enabled;
+  const sel = $("#s-profile");
+  sel.innerHTML = PROFILES.map(p => `<option value="${p}">${PROFILE_LABELS[p]}</option>`).join("");
+  sel.value = currentProfile();
   $("#settings-modal").hidden = false;
   $("#s-max-total").focus();
   refreshAutopilot();
@@ -1648,14 +1647,6 @@ async function snapshot() {
   }
 }
 
-// ----------------------------------------------------------- Density
-
-function toggleDensity() {
-  state.density = state.density === "compact" ? "comfortable" : "compact";
-  localStorage.setItem(LS.DENSITY, state.density);
-  $("#board").classList.toggle("is-compact", state.density === "compact");
-}
-
 // ----------------------------------------------------------- Sidebar toggle
 
 function toggleSidebar() {
@@ -1680,6 +1671,8 @@ async function refreshClaudeAuth() {
   try {
     const r = await api("GET", "/api/system/claude-auth-status");
     btn.classList.remove("claude-auth--ok", "claude-auth--no", "claude-auth--unknown", "is-busy");
+    // Shown only when it needs attention: reviews can't run without a signed-in CLI.
+    btn.hidden = !!(r.available && r.loggedIn);
     if (!r.available) {
       btn.classList.add("claude-auth--no");
       btn.title = "Claude CLI not found — install Claude Code";
@@ -1693,6 +1686,7 @@ async function refreshClaudeAuth() {
   } catch (e) {
     btn.classList.remove("claude-auth--ok", "claude-auth--unknown");
     btn.classList.add("claude-auth--no");
+    btn.hidden = false;
     btn.title = `Status check failed: ${e.message}`;
   }
 }
@@ -1719,13 +1713,20 @@ async function clickClaudeAuth() {
 
 // ----------------------------------------------------------- Profile
 
+function currentProfile() {
+  return document.documentElement.getAttribute("data-profile") || "standard";
+}
+function setProfile(name) {
+  if (!PROFILES.includes(name)) return;
+  document.documentElement.setAttribute("data-profile", name);
+  localStorage.setItem(LS.PROFILE, name);
+  const sel = $("#s-profile");
+  if (sel) sel.value = name;
+}
 function toggleProfile() {
-  const cur = document.documentElement.getAttribute("data-profile") || "standard";
-  const idx = PROFILES.indexOf(cur);
-  const next = PROFILES[(idx + 1) % PROFILES.length];
-  document.documentElement.setAttribute("data-profile", next);
-  localStorage.setItem(LS.PROFILE, next);
-  toast(`Profile: ${PROFILE_LABELS[next]}`);
+  const next = PROFILES[(PROFILES.indexOf(currentProfile()) + 1) % PROFILES.length];
+  setProfile(next);
+  toast(`Theme style: ${PROFILE_LABELS[next]}`);
 }
 
 // ----------------------------------------------------------- Loaders
@@ -2005,11 +2006,9 @@ document.addEventListener("DOMContentLoaded", async () => {
   $("#btn-add-comment").addEventListener("click", addComment);
   $("#btn-new").addEventListener("click", openNewModal);
   $("#btn-create").addEventListener("click", createTask);
-  $("#btn-refresh").addEventListener("click", () => { loadBoard(); loadProjects(); });
-  $("#btn-snapshot").addEventListener("click", snapshot);
-  $("#btn-density").addEventListener("click", toggleDensity);
+  $("#btn-settings-snapshot").addEventListener("click", snapshot);
+  $("#s-profile").addEventListener("change", e => setProfile(e.target.value));
   $("#btn-theme").addEventListener("click", toggleTheme);
-  $("#btn-profile").addEventListener("click", toggleProfile);
   $("#btn-claude-auth").addEventListener("click", clickClaudeAuth);
   $("#btn-automation").addEventListener("click", toggleAutomation);
   $("#btn-automerge").addEventListener("click", toggleAutoMerge);
@@ -2115,8 +2114,6 @@ document.addEventListener("DOMContentLoaded", async () => {
     } else if (e.key === "n") {
       e.preventDefault();
       openNewModal();
-    } else if (e.key === "d") {
-      toggleDensity();
     } else if (e.key === "t") {
       toggleTheme();
     } else if (e.key === "p") {

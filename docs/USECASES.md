@@ -121,7 +121,7 @@ Optional: `bash scripts/install_launchd.sh install` — auto-start on login.
 
 **Outcome:** plan for the day, no browser needed.
 
-UI alternative: `/p/myproj` → HIGH filter → density compact → everything visible at a glance.
+UI alternative: `/p/myproj` → HIGH filter → collapse the columns you don't need → everything visible at a glance.
 
 ---
 
@@ -210,7 +210,7 @@ The UI sidebar remembers the last-opened project (`localStorage.kb.lastProject`)
 - Hover a column → `+` for quick-add (single-line title, Enter to create).
 - Click a card → modal with history, links, blockers, comments.
 - Search (`/`), filter chips (HIGH / Blocker / Agents / Free).
-- Density toggle (`d`) for tight mode at 100+ tasks.
+- Collapsible columns for a tight view at 100+ tasks.
 
 **Outcome:** the kanban is no different from Trello/Jira — just local and account-free.
 
@@ -288,7 +288,7 @@ One process per card and rule at a time: a second trigger while the first launch
 **Who:** end of the week, you need to show what got done.
 
 **Steps:**
-- `Snapshot` button in the topbar, or `POST /api/snapshot`.
+- `Snapshot board` in ⚙ Settings, or `POST /api/snapshot`.
 - `snapshots/2026-05-09.json` now holds a full JSON dump: every project + every task + history.
 
 **Outcome:** an artifact you can commit, send, or analyze.

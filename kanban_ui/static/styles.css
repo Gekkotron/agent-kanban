@@ -529,6 +529,7 @@ button { font: inherit; }
 
 /* Claude auth indicator — letter C in a square; color depends on auth state */
 .claude-auth { padding: 0; overflow: hidden; }
+.btn[hidden] { display: none; }
 .claude-auth__mark {
   display: inline-flex;
   align-items: center;
@@ -544,10 +545,10 @@ button { font: inherit; }
   background: var(--fg-muted);     /* default: grey = unknown */
   transition: background 0.15s;
 }
-.claude-auth--ok .claude-auth__mark   { background: #cc785c; }   /* Claude orange */
-.claude-auth--ok:hover .claude-auth__mark { background: #d68a72; }
-.claude-auth--no .claude-auth__mark   { background: var(--fg-muted); opacity: 0.55; }
-.claude-auth--no:hover .claude-auth__mark { opacity: 0.85; }
+.claude-auth__mark { width: auto; min-width: 22px; padding: 0 4px; }
+/* Only shown when the CLI needs attention (signed out, missing, check failed). */
+.claude-auth--no .claude-auth__mark   { background: #DC2626; }
+.claude-auth--no:hover .claude-auth__mark { background: #EF4444; }
 .claude-auth--unknown .claude-auth__mark { background: var(--fg-muted); opacity: 0.4; }
 .claude-auth.is-busy .claude-auth__mark {
   animation: claude-auth-pulse 1.2s ease-in-out infinite;
@@ -780,17 +781,6 @@ button { font: inherit; }
   border-left: 3px solid var(--red);
   padding-left: 8px;
 }
-
-/* Compact mode — for boards with 100+ tasks */
-.board.is-compact .card { padding: 6px 10px; gap: 2px; }
-.board.is-compact .card__title {
-  font-size: 12.5px;
-  -webkit-line-clamp: 1;
-  line-height: 1.3;
-}
-.board.is-compact .chip { height: 17px; font-size: 10.5px; padding: 0 6px; }
-.board.is-compact .card__meta { display: none; }
-.board.is-compact .col__list { gap: 4px; }
 
 /* Hidden cards (failed the filter/search) */
 .card.is-hidden { display: none; }
