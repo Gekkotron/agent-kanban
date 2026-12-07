@@ -97,6 +97,19 @@ def test_task_dialog_has_approve_button(client):
     assert 'expected_from: "backlog"' in js
 
 
+def test_board_scroll_follows_the_board_being_drawn(client):
+    # T-341: a late refresh of project A, drawn after the switch to B, must not
+    # let B keep A's scroll. render() keys on the board it draws, and
+    # loadBoard() drops a response for a project that is no longer selected.
+    js = client.get("/static/app.js").text
+    render = js[js.index("function render(board)"):js.index("root.innerHTML = \"\"")]
+    assert "renderedProject === state.projectId" not in render
+    assert "board.project" in render and "renderedProject = drawn" in render
+    load = js[js.index("async function loadBoard()"):js.index("// --------", js.index("async function loadBoard()"))]
+    assert "const asked = state.projectId" in load
+    assert load.count("if (asked !== state.projectId) return;") == 2
+
+
 def test_assign_and_clear_external_blocker(client):
     t = _new(client, external_blocker="waiting for keys")
     r = client.post(f"/api/tasks/{t['id']}/assign", json={"assignee": "agent:reviewer"})

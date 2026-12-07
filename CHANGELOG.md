@@ -95,6 +95,12 @@
   card you were reading at the same place on screen, even when a card is
   added or moved above it; the board keeps its sideways scroll. A column read
   from the top stays at the top, and switching project still opens at the top.
+- **Switching project during a refresh opens the new project at the top.** A
+  refresh of the old project that answered after the switch was drawn anyway:
+  the old board flashed (or stayed, under the new project's name) and the new
+  project kept its scroll. An answer for a project you have left is now
+  dropped, and the board keeps its scroll only when it redraws the same
+  project.
 - **Finished workers free their slots without kanban-main.** The 60 s
   autopilot sync now releases a running slot whose card is in testing with a
   PR link, blocked, uat, done or cancelled (the main agent's tick step 2), so
