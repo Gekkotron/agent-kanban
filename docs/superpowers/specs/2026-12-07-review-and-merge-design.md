@@ -152,7 +152,8 @@ One run = one card, run folder `~/Library/Logs/agent-kanban/runs/<T-id>/review-<
    Head moved → re-run from 3 once, then block. Refused for policy reasons (branch protection,
    required approvals, merge method disabled) → Blocked with GitHub's message. Never `--admin`,
    never `--auto`. Merge method: env `KANBAN_MERGE_METHOD` (default `merge`, matching the
-   history of these repos).
+   history of these repos) when the repository allows it, else the first of `merge`/`squash`
+   that it allows (read from `gh api repos/<owner>/<repo>` at the start); rebase-only → Blocked.
 8. **Done.** Move `testing → done` (`expected_from: testing`) with `✅ merged #N at <sha>`.
    If a human moved the card meanwhile, only comment.
 

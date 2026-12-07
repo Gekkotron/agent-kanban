@@ -122,7 +122,7 @@ class _Run:
     # --- phases ----------------------------------------------------------
 
     def start(self) -> None:
-        self.method = os.environ.get("KANBAN_MERGE_METHOD") or "merge"
+        self.method = os.environ.get("KANBAN_MERGE_METHOD") or ""
         card = self.board.task(self.task_id)
         if card["status"] != "testing" or card.get("archived_at"):
             self.say(f"review: card is {card['status']}"
@@ -147,8 +147,9 @@ class _Run:
         path = (self.board.project(card["project_id"]) or {}).get("path")
         if not path:
             raise _Block("review: project has no local path")
-        if self.method not in MERGE_METHODS:
+        if self.method and self.method not in MERGE_METHODS:
             raise _Block(f"review: invalid KANBAN_MERGE_METHOD {self.method!r}")
+        self.method = self._pick_method(self.method)
         self.repo_path, self.head = path, pr["headRefName"]
         try:
             self.wt = self.git.checkout(path, self.head)
@@ -217,6 +218,19 @@ class _Run:
                 raise _Block(f"review: push rejected twice: {msg[:300]}")
             self.say("review: push rejected (someone pushed meanwhile); re-checking")
             self.git.refresh(self.wt, self.head)
+
+    def _pick_method(self, preferred: str) -> str:
+        """The preferred method if the repository allows it, else the first one it allows."""
+        try:
+            allowed = self.gh.merge_methods(self.url)
+        except Exception:
+            log.exception("could not read the merge methods of %s", self.url)
+            return preferred or "merge"
+        order = ([preferred] if preferred else []) + [m for m in MERGE_METHODS if m != preferred]
+        for m in order:
+            if m in allowed:
+                return m
+        raise _Block("review: the repository allows only rebase merges, and the review never rebases")
 
     def _head_moved(self, why: str = "PR head kept moving while merging") -> None:
         self.head_moves += 1

@@ -69,8 +69,10 @@ class Gh:
                         "url": URL, "files": [{"path": "src/a.py"}]}
         self.checks_script = [_c("pass")]
         self.merge_script = [("ok", "")]
+        self.allowed = ["merge", "squash"]
         self.calls = []
         self.merges = []
+        self.methods = []
         self.reruns = 0
 
     def pr(self, url):
@@ -88,8 +90,14 @@ class Gh:
     def failed_logs(self, url):
         return "boom log"
 
+    def merge_methods(self, url):
+        if isinstance(self.allowed, Exception):
+            raise self.allowed
+        return list(self.allowed)
+
     def merge(self, url, method, sha):
         self.merges.append(sha)
+        self.methods.append(method)
         s = self.merge_script
         return s.pop(0) if len(s) > 1 else s[0]
 
@@ -640,6 +648,59 @@ def test_rebase_method_blocks_at_start(w, monkeypatch):
     (_, comment, _), = w.blocked
     assert "rebase" in comment
     assert w.claude.reviews == 0 and w.gh.merges == []
+
+
+def test_merge_method_defaults_to_merge_commit(w):
+    assert w.run() == 0
+    assert w.gh.methods == ["merge"]
+
+
+def test_squash_only_repo_squashes(w):
+    w.gh.allowed = ["squash"]
+    assert w.run() == 0
+    assert w.gh.methods == ["squash"] and w.blocked == []
+
+
+def test_preferred_method_used_when_allowed(w, monkeypatch):
+    monkeypatch.setenv("KANBAN_MERGE_METHOD", "squash")
+    assert w.run() == 0
+    assert w.gh.methods == ["squash"]
+
+
+def test_preferred_method_falls_back_to_an_allowed_one(w, monkeypatch):
+    monkeypatch.setenv("KANBAN_MERGE_METHOD", "merge")
+    w.gh.allowed = ["squash"]
+    assert w.run() == 0
+    assert w.gh.methods == ["squash"]
+
+
+def test_rebase_only_repo_blocks_before_review(w):
+    w.gh.allowed = []
+    assert w.run() == 0
+    (_, comment, _), = w.blocked
+    assert comment.startswith("review: ") and "rebase" in comment
+    assert w.claude.reviews == 0 and w.gh.merges == []
+
+
+def test_unreadable_merge_settings_keep_the_default(w):
+    w.gh.allowed = RuntimeError("gh api failed")
+    assert w.run() == 0
+    assert w.gh.methods == ["merge"]
+
+
+def test_gh_merge_methods_reads_repo_settings(monkeypatch):
+    seen = []
+    gh = _gh_with(monkeypatch, [
+        (0, '{"allow_merge_commit": false, "allow_squash_merge": true, "allow_rebase_merge": false}', ""),
+        (0, '{"allow_merge_commit": true, "allow_squash_merge": true}', ""),
+        (0, '{"allow_merge_commit": false, "allow_squash_merge": false, "allow_rebase_merge": true}', ""),
+        (0, '{"name": "x"}', ""),
+    ], seen)
+    assert gh.merge_methods(URL) == ["squash"]
+    assert seen[0] == ("api", "repos/" + "/".join(URL.split("/")[3:5]))
+    assert gh.merge_methods(URL) == ["merge", "squash"]
+    assert gh.merge_methods(URL) == []
+    assert gh.merge_methods(URL) == ["merge", "squash"]
 
 
 def test_single_merge_methods_tuple():

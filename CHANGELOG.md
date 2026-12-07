@@ -12,8 +12,18 @@
   and a per-project Auto-merge toggle (runs once CI is green). A headless
   Claude reviews the PR, fixes blocking findings (max 2 rounds), merges as
   Gekkotron and moves the card to Done, or to Blocked with a reason. Knobs:
-  `KANBAN_GH_USER` (default `Gekkotron`), `KANBAN_MERGE_METHOD` (default
-  `merge`), `KANBAN_REVIEW_MODEL`, `KANBAN_REVIEW_MAX_CONCURRENT` (default `1`).
+  `KANBAN_GH_USER` (default `Gekkotron`), `KANBAN_MERGE_METHOD` (preferred
+  method, default `merge`), `KANBAN_REVIEW_MODEL`, `KANBAN_REVIEW_MAX_CONCURRENT` (default `1`).
+
+### Fixed
+
+- **Review & merge works on squash-only repositories.** The review read no
+  repository settings and always merged with a merge commit, so GitHub
+  refused every merge on a repo that allows only squash ("Merge commits are
+  not allowed on this repository") and the card went to Blocked. It now uses
+  `KANBAN_MERGE_METHOD` when the repository allows it, else the first of
+  merge commit / squash that it does allow; a rebase-only repository blocks
+  before the review instead of after it.
 
 ## 0.2.0 — 2026-09-25
 
