@@ -240,6 +240,7 @@ class Project:
     needs_me: int = 0
     auto_merge: bool = False
     max_workers: int | None = None
+    high_priority: bool = False
     description: str = ""
     goal: str = ""
 
@@ -389,6 +390,7 @@ class Store:
             self._migrate_v8()
             self._migrate_v9()
             self._migrate_v10()
+            self._migrate_v11()
 
     def _schema_version(self) -> int:
         row = self._conn.execute(
@@ -396,8 +398,8 @@ class Store:
         ).fetchone()
         return int(row["value"]) if row else 1
 
-    def _migrate_v10(self) -> None:
-        """v9 → v10: projects.description + projects.goal (free text, '' = not set);
+    def _migrate_v11(self) -> None:
+        """v10 → v11: projects.description + projects.goal (free text, '' = not set);
         agents read the goal before filing cards."""
         cols = {r[1] for r in self._conn.execute("PRAGMA table_info(projects)").fetchall()}
         for col in ("description", "goal"):
@@ -405,6 +407,17 @@ class Store:
                 self._conn.execute(
                     f"ALTER TABLE projects ADD COLUMN {col} TEXT NOT NULL DEFAULT ''"
                 )
+        if self._schema_version() < 11:
+            self._conn.execute("UPDATE meta SET value='11' WHERE key='schema_version'")
+
+    def _migrate_v10(self) -> None:
+        """v9 → v10: projects.high_priority (0/1): the autopilot picks these
+        projects' Approved cards first and holds a worker slot for them."""
+        cols = {r[1] for r in self._conn.execute("PRAGMA table_info(projects)").fetchall()}
+        if "high_priority" not in cols:
+            self._conn.execute(
+                "ALTER TABLE projects ADD COLUMN high_priority INTEGER NOT NULL DEFAULT 0"
+            )
         if self._schema_version() < 10:
             self._conn.execute("UPDATE meta SET value='10' WHERE key='schema_version'")
 
@@ -1475,6 +1488,7 @@ class Store:
         path: str | None = None,
         auto_merge: bool | None = None,
         max_workers: int | None | object = UNSET,
+        high_priority: bool | None = None,
         description: str | None = None,
         goal: str | None = None,
     ) -> Project:
@@ -1496,6 +1510,9 @@ class Store:
         if max_workers is not UNSET:
             sets.append("max_workers = ?")
             params.append(max_workers)
+        if high_priority is not None:
+            sets.append("high_priority = ?")
+            params.append(1 if high_priority else 0)
         if not sets:
             p = self.get_project(project_id)
             if p is None:
@@ -1613,6 +1630,9 @@ class Store:
             path=row["path"] if "path" in row.keys() else None,
             auto_merge=bool(row["auto_merge"]) if "auto_merge" in row.keys() else False,
             max_workers=row["max_workers"] if "max_workers" in row.keys() else None,
+            high_priority=(
+                bool(row["high_priority"]) if "high_priority" in row.keys() else False
+            ),
             description=row["description"] if "description" in row.keys() else "",
             goal=row["goal"] if "goal" in row.keys() else "",
         )

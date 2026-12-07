@@ -208,10 +208,12 @@ function projectEl(p) {
     <span class="proj__mark" style="background:${escapeHTML(p.color)}">${escapeHTML((p.icon || p.name[0] || "?").toUpperCase().slice(0,2))}</span>
     <span class="proj__name">${escapeHTML(p.name)}</span>
     <span class="proj__count">${p.total_tasks || 0}</span>
+    ${p.high_priority ? `<span class="proj__prio" title="High priority">▲</span>` : ""}
     ${p.auto_merge ? `<span class="proj__auto" title="Auto-merge on">⚡</span>` : ""}
     ${p.needs_me > 0 ? `<span class="proj__needs" title="${p.needs_me} worker(s) waiting on you">❓${p.needs_me}</span>` : ""}
     <button class="proj__menu" title="Edit" aria-label="Edit">⋯</button>
   `;
+  setRunningBadge(a, runningWorkers(p.id));
   a.addEventListener("click", (e) => {
     if (e.target.closest(".proj__menu")) {
       e.preventDefault();
@@ -228,7 +230,34 @@ function projectEl(p) {
   return a;
 }
 
+function runningWorkers(projectId) {
+  const by = agentsData && agentsData.counts && agentsData.counts.workers_by_project;
+  return (by && by[projectId]) || 0;
+}
+
+// The "● n" pill of workers running for a project; also shown, as a corner
+// badge on the mark, when the sidebar is collapsed.
+function setRunningBadge(row, n) {
+  let el = row.querySelector(".proj__running");
+  if (n <= 0) { if (el) el.remove(); return; }
+  if (!el) {
+    el = document.createElement("span");
+    el.className = "proj__running";
+    row.insertBefore(el, row.querySelector(".proj__count"));
+  }
+  const label = `${n} worker${n === 1 ? "" : "s"} running`;
+  el.title = label;
+  el.setAttribute("aria-label", label);
+  el.innerHTML = `<span class="proj__running-dot" aria-hidden="true"></span>${n}`;
+}
+
+function updateRunningBadges() {
+  $$("#sidebar .proj[data-proj]").forEach((row) => setRunningBadge(row, runningWorkers(row.dataset.proj)));
+}
+
 // ----------------------------------------------------------- Board render
+
+let renderedProject = null;  // project whose board is on screen
 
 function render(board) {
   state.board = board;
@@ -239,6 +268,12 @@ function render(board) {
   }
   updateNeedsMe();
   const root = $("#board");
+  // A refresh of the same project keeps where the reader was; another project
+  // opens at the top.
+  const sameProject = renderedProject === state.projectId;
+  renderedProject = state.projectId;
+  const scrollLeft = sameProject ? root.scrollLeft : 0;
+  const colScroll = sameProject ? saveColumnScroll() : new Map();
   root.innerHTML = "";
   let total = 0;
   let visible = 0;
@@ -293,8 +328,45 @@ function render(board) {
       }
     });
   }
+  root.scrollLeft = scrollLeft;
+  restoreColumnScroll(colScroll);
   // stats
   renderStats(visible, total);
+}
+
+// render() rebuilds every column, so each new list would start at the top.
+// Note, per column, the first card in view and how far it sat from the top.
+function saveColumnScroll() {
+  const saved = new Map();
+  for (const list of $$("#board .col__list")) {
+    const top = list.getBoundingClientRect().top;
+    const card = $$(".card:not(.is-hidden)", list)
+      .find(c => c.getBoundingClientRect().bottom > top);
+    saved.set(list.dataset.status, {
+      scrollTop: list.scrollTop,
+      taskId: card ? card.dataset.taskId : null,
+      offset: card ? card.getBoundingClientRect().top - top : 0,
+    });
+  }
+  return saved;
+}
+
+// Put that card back where it was, so a card added or moved above it doesn't
+// push the list down. If it has left the column, keep the old scroll offset.
+// A column read from the top stays at the top, showing what arrived there.
+function restoreColumnScroll(saved) {
+  for (const list of $$("#board .col__list")) {
+    const s = saved.get(list.dataset.status);
+    if (!s || s.scrollTop === 0) continue;
+    const card = s.taskId
+      && $$(".card:not(.is-hidden)", list).find(c => c.dataset.taskId === s.taskId);
+    if (card) {
+      list.scrollTop += card.getBoundingClientRect().top
+        - list.getBoundingClientRect().top - s.offset;
+    } else {
+      list.scrollTop = s.scrollTop;
+    }
+  }
 }
 
 function renderStats(visible, total) {
@@ -1423,6 +1495,7 @@ async function loadAgents() {
     agentsData = await api("GET", "/api/agents");
   } catch { return; }
   renderAgentsButton(agentsData);
+  updateRunningBadges();
   if (!$("#agents-modal").hidden) renderAgentsPanel(agentsData);
 }
 
@@ -1650,6 +1723,7 @@ function setMaxWorkersField(value) {
 function openNewProj() {
   editingProjId = null;
   setMaxWorkersField(null);
+  $("#p-high-priority").checked = false;
   $("#proj-modal-title").textContent = "New project";
   $("#btn-create-proj").textContent = "Create";
   $("#p-name").value = "";
@@ -1676,6 +1750,7 @@ function openEditProj(p) {
   $("#p-goal").value = p.goal || "";
   $("#p-path").value = p.path || "";
   setMaxWorkersField(p.max_workers);
+  $("#p-high-priority").checked = !!p.high_priority;
   $$(".swatch").forEach(s => s.classList.toggle("is-active", s.dataset.color === p.color));
   resetSourceWizard();
   showCurrentSource(p.id);
@@ -1711,6 +1786,7 @@ async function saveProj() {
     $("#p-max-workers").focus();
     return;
   }
+  const highPriority = $("#p-high-priority").checked;
 
   // Pre-validation: types new/local require a path. Otherwise the wizard does
   // nothing and the user ends up with an empty board.
@@ -1741,7 +1817,8 @@ async function saveProj() {
   if (editingProjId) {
     try {
       await api("PATCH", `/api/projects/${editingProjId}`, {
-        name, color, icon, path, max_workers: maxWorkers, description, goal,
+        name, color, icon, path, max_workers: maxWorkers, high_priority: highPriority,
+        description, goal,
       });
     } catch (e) {
       toast(`Error: ${e.message}`, "err");
@@ -1760,11 +1837,13 @@ async function saveProj() {
       toast(`Error: ${e.message}`, "err");
       return;
     }
-    if (maxWorkers !== null) {
+    if (maxWorkers !== null || highPriority) {
+      const extra = { high_priority: highPriority };
+      if (maxWorkers !== null) extra.max_workers = maxWorkers;
       try {
-        await api("PATCH", `/api/projects/${id}`, { max_workers: maxWorkers });
+        await api("PATCH", `/api/projects/${id}`, extra);
       } catch (e) {
-        toast(`Max workers: ${httpErrorMessage(e)}`, "err");
+        toast(`Project settings: ${httpErrorMessage(e)}`, "err");
       }
     }
   }

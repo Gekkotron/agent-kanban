@@ -4,6 +4,11 @@
 
 ### Added
 
+- **Running workers in the sidebar.** Each project row shows a small
+  "● N" pill with how many workers are running for it (the same workers the
+  Agents panel lists); with the sidebar collapsed, the count sits on the
+  project's mark. It updates with the Agents button. `GET /api/agents` gains
+  `counts.workers_by_project` (project id → running workers).
 - **Project description and goal.** Each project has a free-text description
   and goal, editable in the project dialog and through `POST`/`PATCH
   /api/projects` (`description` up to 4000 chars, `goal` up to 2000; `""`
@@ -18,6 +23,12 @@
   database (`KANBAN_ATTACHMENTS_DIR` to move them); `GET /api/tasks/{id}` and
   MCP `kanban_get` list each image's file path so agents can open it. New
   endpoints: `POST/GET/DELETE /api/tasks/{id}/attachments[/{aid}]`.
+- **High-priority projects.** A "High priority" switch in the project dialog
+  (`high_priority` on `PATCH /api/projects/{id}`, ▲ in the sidebar). The
+  autopilot picks a high-priority project's Approved cards before any other
+  project's, and while one has cards waiting and no worker running, `kanban
+  claim` holds one slot of the total for it. Running workers are never stopped.
+  New `kanban queue` lists every Approved card in pick order.
 - **Live updates.** The board, the sidebar badges and an open card now update
   as changes happen, over a push-only WebSocket (`/ws`) that carries "what
   changed" and nothing else; the page reloads through the REST API. A small
@@ -38,6 +49,12 @@
 
 ### Fixed
 
+- **A board refresh keeps your place.** Every refresh (live update, the 60 s
+  safety reload, 10 s polling while offline) rebuilt the columns, so each
+  column you had scrolled jumped back to the top. Each column now keeps the
+  card you were reading at the same place on screen, even when a card is
+  added or moved above it; the board keeps its sideways scroll. A column read
+  from the top stays at the top, and switching project still opens at the top.
 - **Finished workers free their slots without kanban-main.** The 60 s
   autopilot sync now releases a running slot whose card is in testing with a
   PR link, blocked, uat, done or cancelled (the main agent's tick step 2), so

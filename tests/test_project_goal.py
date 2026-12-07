@@ -40,26 +40,27 @@ def test_update_project_sets_keeps_and_clears(store):
     assert {x.id: x.description for x in store.list_projects()}["proj"] == "What it is"
 
 
-def test_migration_v10_adds_description_and_goal(tmp_path):
-    db = tmp_path / "v9.db"
+def test_migration_v11_adds_description_and_goal(tmp_path):
+    db = tmp_path / "v10.db"
     conn = sqlite3.connect(db)
     conn.executescript("""
         CREATE TABLE projects (id TEXT PRIMARY KEY, name TEXT NOT NULL,
             color TEXT NOT NULL DEFAULT '#F10D30', icon TEXT NOT NULL DEFAULT '',
             sort_order INTEGER NOT NULL DEFAULT 0, archived INTEGER NOT NULL DEFAULT 0,
             path TEXT, created_at TEXT NOT NULL,
-            auto_merge INTEGER NOT NULL DEFAULT 0, max_workers INTEGER);
+            auto_merge INTEGER NOT NULL DEFAULT 0, max_workers INTEGER,
+            high_priority INTEGER NOT NULL DEFAULT 0);
         CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-        INSERT INTO meta VALUES ('schema_version', '9'), ('next_id', '1');
+        INSERT INTO meta VALUES ('schema_version', '10'), ('next_id', '1');
         INSERT INTO projects VALUES ('p', 'P', '#000', 'P', 0, 0, NULL,
-            '2026-01-01T00:00:00+00:00', 0, NULL);
+            '2026-01-01T00:00:00+00:00', 0, NULL, 0);
     """)
     conn.commit()
     conn.close()
     s = Store(db)
     try:
         assert s._conn.execute(
-            "SELECT value FROM meta WHERE key='schema_version'").fetchone()[0] == "10"
+            "SELECT value FROM meta WHERE key='schema_version'").fetchone()[0] == "11"
         p = s.get_project("p")
         assert (p.description, p.goal) == ("", "")
         assert s.update_project("p", goal="Grow").goal == "Grow"

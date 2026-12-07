@@ -282,3 +282,13 @@ def test_release_finished_reads_real_card_json(client, tmp_path):
     assert sorted(c for _, c, _ in got) == sorted([done_pr, merged])
     left = _mine(client.get("/api/agents").json(), ids)
     assert [w["task_id"] for w in left] == [working]
+
+
+def test_workers_counted_per_project(client, tmp_path):
+    pa, _ = _setup(tmp_path, "Count A", [{}, {}, {"state": "done"}])
+    pb, ids_b = _setup(tmp_path, "Count B", [{}])
+    pc, _ = _setup(tmp_path, "Count C", [{"state": "done"}])
+    main._store.move_task(ids_b[0], "done")
+    by = client.get("/api/agents").json()["counts"]["workers_by_project"]
+    assert by.get(pa) == 2
+    assert pb not in by and pc not in by

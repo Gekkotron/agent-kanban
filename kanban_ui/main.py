@@ -7,7 +7,7 @@ Endpoints:
     GET    /api/board?project=        — tasks of a project + column meta
     GET    /api/projects              — list of projects with task_counts
     POST   /api/projects              — create a project
-    PATCH  /api/projects/{id}         — update (name/color/icon/sort_order/max_workers/description/goal)
+    PATCH  /api/projects/{id}         — update (name/color/icon/sort_order/max_workers/high_priority/description/goal)
     POST   /api/projects/{id}/archive — archive (toggle)
     GET    /api/tasks/{task_id}       — card with the newest history rows
     GET    /api/tasks/{task_id}/history — paginated history
@@ -315,6 +315,7 @@ class ProjectUpdate(BaseModel):
     path: str | None = None
     auto_merge: bool | None = None
     max_workers: Annotated[StrictInt, Field(ge=1, le=20)] | None = None
+    high_priority: StrictBool | None = None
     description: ProjectDescription | None = None  # "" clears
     goal: ProjectGoal | None = None  # "" clears
 
@@ -564,6 +565,7 @@ async def update_project(project_id: str, req: ProjectUpdate) -> dict[str, Any]:
             path=_normalize_path(req.path) if req.path != "" else "",
             auto_merge=req.auto_merge,
             max_workers=req.max_workers if "max_workers" in req.model_fields_set else UNSET,
+            high_priority=req.high_priority,
             description=req.description.strip() if req.description is not None else None,
             goal=req.goal.strip() if req.goal is not None else None,
         )

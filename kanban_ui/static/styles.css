@@ -248,6 +248,44 @@ button { font: inherit; }
   flex-shrink: 0;
 }
 
+/* Workers running for this project: same light and pulse as the Agents button. */
+.proj__running {
+  --agents-light: #2F6FE0;          /* the Agents button light */
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  padding: 2px 6px;
+  border-radius: 999px;
+  color: var(--agents-light);
+  border: 1px solid currentColor;
+  font-feature-settings: "tnum";
+  flex-shrink: 0;
+}
+:root:not([data-theme="light"]) .proj__running { --agents-light: #8CCBFF; }
+.proj__running-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--agents-light);
+  animation: agents-pulse 1.6s ease-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .proj__running-dot { animation: none; }
+}
+/* Narrow sidebar: only the mark is left, so the count sits on its corner. */
+.sidebar.is-collapsed .proj__running {
+  position: absolute;
+  top: 1px;
+  right: 1px;
+  padding: 1px 4px;
+  font-size: 10px;
+  background: var(--bg-panel);
+}
+.sidebar.is-collapsed .proj__running-dot { display: none; }
+
 .proj__menu {
   width: 22px;
   height: 22px;
@@ -1249,6 +1287,10 @@ input.field--error {
   .sidebar .proj-archive { display: none; }
   .sidebar .proj { padding: 8px; justify-content: center; }
   .sidebar .proj-list { padding: 8px 4px; }
+  .sidebar .proj__running {
+    position: absolute; top: 1px; right: 1px; padding: 1px 4px; font-size: 10px; background: var(--bg-panel);
+  }
+  .sidebar .proj__running-dot { display: none; }
   /* Always narrow here, so the expand toggle would do nothing: show the mark. */
   .sidebar .sidebar__head { padding: 0; justify-content: center; }
   .sidebar .brand__mark,
@@ -1707,6 +1749,8 @@ input.field--error {
 
 .proj__auto { font-size: 11px; line-height: 1; flex-shrink: 0; }
 .sidebar.is-collapsed .proj__auto { display: none; }
+.proj__prio { font-size: 10px; line-height: 1; flex-shrink: 0; color: var(--red); }
+.sidebar.is-collapsed .proj__prio { display: none; }
 .review-row { display: flex; align-items: center; gap: 10px; }
 .review-row .btn:disabled { opacity: .5; cursor: not-allowed; }
 

@@ -3,7 +3,8 @@
 -- v7: projects.auto_merge (Store._migrate_v7; column added by migration only).
 -- v9: task_attachments (Store._migrate_v9).
 -- v8: settings table + projects.max_workers (Store._migrate_v8; column added by migration only).
--- v10: projects.description + projects.goal (Store._migrate_v10; columns added by migration only).
+-- v10: projects.high_priority (Store._migrate_v10; column added by migration only).
+-- v11: projects.description + projects.goal (Store._migrate_v11; columns added by migration only).
 -- v5: tasks.archived_at + rule_firings + command_runs + command_jobs (Store._migrate_v5).
 
 CREATE TABLE IF NOT EXISTS projects (

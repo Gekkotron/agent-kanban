@@ -135,11 +135,15 @@ def overview(store, *, autopilot: dict | None, commands: dict) -> dict:
                         "stale": bool(a) and a.updated_at < cutoff})
     workers.sort(key=lambda w: (0 if _needs_me(w) else 1, str(w["started"] or "")))
     jobs = _jobs(store, commands)
+    by_project: dict[str, int] = {}
+    for w in workers:
+        by_project[w["project_id"]] = by_project.get(w["project_id"], 0) + 1
     return {
         "main": _main(autopilot, store),
         "workers": workers,
         "jobs": jobs,
         "counts": {"workers": len(workers),
+                   "workers_by_project": by_project,
                    "jobs_running": sum(j["status"] == "running" for j in jobs),
                    "jobs_queued": sum(j["status"] == "queued" for j in jobs),
                    "needs_me": sum(_needs_me(w) for w in workers)},
