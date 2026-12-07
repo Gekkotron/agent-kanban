@@ -522,7 +522,7 @@ function openQuickAdd(status, colEl) {
 // ----------------------------------------------------------- Drag-drop
 
 async function handleDrop(evt) {
-  setTimeout(() => { state.isDragging = false; }, 80);
+  setTimeout(() => { state.isDragging = false; catchUpBoard(); }, 80);
   const taskId = evt.item.dataset.taskId;
   const toStatus = evt.to.dataset.status;
   // newDraggableIndex is among non-hidden; we pass newIndex relative to all elements
@@ -844,6 +844,7 @@ function closeModal() {
   $("#modal").hidden = true;
   delete $("#modal").dataset.taskId;
   state.modalTask = null;
+  catchUpBoard();
   if (wasOpen && state.projectId && parseTaskRoute()) {
     history.replaceState(history.state, "", `/p/${state.projectId}`);
   }
@@ -922,6 +923,7 @@ function openNewModal() {
 
 function closeNewModal() {
   $("#new-modal").hidden = true;
+  catchUpBoard();
 }
 
 async function createTask() {
@@ -1150,6 +1152,7 @@ async function openSettings() {
 function closeSettings() {
   stopAutopilotPoll();
   $("#settings-modal").hidden = true;
+  catchUpBoard();
 }
 
 // ---- Autopilot (inside Settings) ----
@@ -1278,6 +1281,7 @@ function openEditProj(p) {
 function closeNewProj() {
   $("#proj-modal").hidden = true;
   editingProjId = null;
+  catchUpBoard();
 }
 
 async function saveProj() {
@@ -1592,7 +1596,7 @@ function setLiveDot(on) {
 
 function scheduleBoardReload() {
   clearTimeout(liveBoardTimer);
-  liveBoardTimer = setTimeout(loadBoard, 150);
+  liveBoardTimer = setTimeout(loadBoard, 300);
 }
 
 function connectLive() {
@@ -1654,13 +1658,24 @@ async function loadProjects() {
   }
 }
 
+// A board reload skipped because a modal was open or a drag was running is
+// remembered here and replayed by catchUpBoard() once the blocker is gone.
+let boardDirty = false;
+function catchUpBoard() {
+  if (boardDirty) scheduleBoardReload();
+}
+
 async function loadBoard() {
   if (!state.projectId) return;
-  if (state.isDragging) return;
-  if ($("#modal").hidden === false) return;
-  if ($("#new-modal").hidden === false) return;
-  if ($("#proj-modal").hidden === false) return;
-  if ($("#settings-modal").hidden === false) return;
+  if (state.isDragging
+    || $("#modal").hidden === false
+    || $("#new-modal").hidden === false
+    || $("#proj-modal").hidden === false
+    || $("#settings-modal").hidden === false) {
+    boardDirty = true;
+    return;
+  }
+  boardDirty = false;
   try {
     const qs = `project=${encodeURIComponent(state.projectId)}` +
       (state.showArchived ? "&include_archived=true" : "");
