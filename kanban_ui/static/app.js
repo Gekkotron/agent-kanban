@@ -512,10 +512,11 @@ function openQuickAdd(status, colEl) {
       }
     } else if (e.key === "Escape") {
       form.remove();
+      catchUpBoard();
     }
   });
   input.addEventListener("blur", () => {
-    if (!input.value.trim()) form.remove();
+    if (!input.value.trim()) { form.remove(); catchUpBoard(); }
   });
 }
 
@@ -711,12 +712,30 @@ function queuedChipHTML(t) {
 
 function renderReview(t) {
   const field = $("#m-review-field");
-  const btn = $("#btn-review");
-  const hint = $("#m-review-hint");
   const hasPr = !!taskPrUrl(t);
   field.hidden = !(t.status === "testing" && hasPr);
   if (field.hidden) return;
   const card = Object.values((state.board && state.board.tasks) || {}).flat().find(x => x.id === t.id);
+  paintReview(t, card);
+}
+
+// Refresh only the review section of the open card: the board is frozen while
+// the modal is open, so a `jobs` message fetches fresh job state itself.
+async function refreshOpenReview(id) {
+  if (!state.projectId) return;
+  try {
+    const qs = `project=${encodeURIComponent(state.projectId)}` +
+      (state.showArchived ? "&include_archived=true" : "");
+    const board = await api("GET", `/api/board?${qs}`);
+    if (!state.modalTask || state.modalTask.id !== id) return;
+    state.board = board;
+    renderReview(state.modalTask);
+  } catch {}
+}
+
+function paintReview(t, card) {
+  const btn = $("#btn-review");
+  const hint = $("#m-review-hint");
   const busy = !!(card && (card.running || []).includes("review"));
   const waiting = card && (card.queued || []).find(q => q.rule === "review");
   btn.disabled = busy || !!waiting;
@@ -1583,6 +1602,10 @@ let liveSocket = null;
 let liveConnected = false;
 let liveRetry = 0;
 let liveBoardTimer = null;
+let liveBoardFirst = 0;  // when the pending debounced reload was first requested
+const LIVE_DEBOUNCE_MS = 300;
+const LIVE_MAX_WAIT_MS = 1000;
+const LIVE_SAFETY_MS = 60000;
 
 function setLiveDot(on) {
   liveConnected = on;
@@ -1594,9 +1617,18 @@ function setLiveDot(on) {
   dot.setAttribute("aria-label", text);
 }
 
+// Debounced reload of board and sidebar (badges, Needs me chip, tab title).
+// A steady stream of messages cannot postpone it past LIVE_MAX_WAIT_MS.
 function scheduleBoardReload() {
+  const now = Date.now();
+  if (!liveBoardTimer) liveBoardFirst = now;
   clearTimeout(liveBoardTimer);
-  liveBoardTimer = setTimeout(loadBoard, 300);
+  const wait = Math.max(0, Math.min(LIVE_DEBOUNCE_MS, liveBoardFirst + LIVE_MAX_WAIT_MS - now));
+  liveBoardTimer = setTimeout(() => {
+    liveBoardTimer = null;
+    loadBoard();
+    loadProjects();
+  }, wait);
 }
 
 function connectLive() {
@@ -1617,7 +1649,7 @@ function connectLive() {
       setLiveDot(true);
       // Catch up on anything missed while disconnected.
       scheduleBoardReload();
-      loadProjects();
+      if (state.modalTask) reloadOpenTask(state.modalTask.id);
       return;
     }
     onLiveMessage(msg);
@@ -1636,11 +1668,15 @@ function onLiveMessage(msg) {
     case "task":
     case "agent":
     case "jobs":
-      if (!msg.project_id || msg.project_id === state.projectId) scheduleBoardReload();
-      if (msg.id && state.modalTask && state.modalTask.id === msg.id) reloadOpenTask(msg.id);
+      scheduleBoardReload();  // also refreshes badges for other projects
+      if (msg.id && state.modalTask && state.modalTask.id === msg.id) {
+        reloadOpenTask(msg.id);
+        if (msg.type === "jobs") refreshOpenReview(msg.id);
+      }
       break;
     case "project":
-      loadProjects();
+      if (msg.id === state.projectId) scheduleBoardReload();
+      else loadProjects();
       break;
     case "autopilot":
       if (!$("#settings-modal").hidden) refreshAutopilot();
@@ -1671,7 +1707,8 @@ async function loadBoard() {
     || $("#modal").hidden === false
     || $("#new-modal").hidden === false
     || $("#proj-modal").hidden === false
-    || $("#settings-modal").hidden === false) {
+    || $("#settings-modal").hidden === false
+    || document.querySelector(".col__quickadd-form")) {
     boardDirty = true;
     return;
   }
@@ -1953,7 +1990,15 @@ document.addEventListener("DOMContentLoaded", async () => {
   }
   if (linked) await openTaskModal(linked.id);
 
-  // Polling: only a fallback while the live socket is down.
+  // Fast polling: only a fallback while the live socket is down.
   setInterval(() => { if (!liveConnected) { loadBoard(); loadProjects(); } }, 10000);
   connectLive();
+
+  // Safety net while connected: time-based state (stale workers, age chips),
+  // links added without a history row, same-column reorders, half-open sockets.
+  setInterval(() => { if (liveConnected) scheduleBoardReload(); }, LIVE_SAFETY_MS);
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") scheduleBoardReload();
+  });
+  window.addEventListener("online", scheduleBoardReload);
 });
