@@ -94,7 +94,7 @@ Cutover from the old launchd jobs, in this order:
    rm ~/Library/LaunchAgents/com.gekkotron.kanban-{main,sync}.plist
    ```
 2. Restart the board and turn **Run the autopilot** on in Settings.
-3. Close the old `kanban-main` tab, then press Enter in the new one the first tick opens in the `agent-kanban` project.
+3. Close the old `kanban-main` tab. The first tick opens a new one in the `agent-kanban` project and it starts on its own (a notification says "kanban-main started").
 4. Remove the `Kanban` project from super.engineering and delete the folder.
 
 ## AI agent integrations

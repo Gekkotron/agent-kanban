@@ -54,7 +54,8 @@ def test_tick_opens_missing_agent():
     r, notes = go(se, summ(approved=2))
     assert r == "opened kanban-main (approved=2)"
     assert se.opened == [(str(config.root()), "kanban-main", tick._read("first-message.md"))]
-    assert notes == ["Press Enter in the kanban-main tab to start it (2 approved cards)."]
+    assert notes == ["kanban-main started (2 approved cards)."]
+    assert not any("Enter" in n for n in notes)
 
 
 def test_tick_sends_when_idle():
@@ -136,8 +137,9 @@ def test_real_se_command_lines(monkeypatch):
     se.send("/r", "kanban-main", "tock")
     assert calls[0][0] == ["/x/bin/se", "agents", "list", "--worktree", "/r", "--output", "json"]
     assert calls[2][0] == ["/x/bin/se", "layout", "run", "tabs", "--worktree", "/r", "--standalone",
-                           "--provider", "claude", "--label", "kanban-main", "--prefill",
+                           "--provider", "claude", "--label", "kanban-main",
                            "--prompt", "hello", "--output", "json"]
+    assert "--prefill" not in calls[2][0]  # the first message is submitted on launch, no Enter needed
     assert calls[3][0] == ["/x/bin/se", "agent", "send", "--worktree", "/r", "--to", "label:kanban-main",
                            "--prompt", "tock", "--output", "json"]
     for _, kw in calls:
