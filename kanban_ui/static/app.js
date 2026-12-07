@@ -449,10 +449,22 @@ function agentChipsHTML(a) {
   return out;
 }
 
+// Same glyphs as the project markers in the sidebar: ▲ above normal, ▼ below.
+const PRIO_CHIP = {
+  critical: ["▲▲ CRIT", "Critical priority"],
+  high: ["▲ HIGH", "High priority"],
+  low: ["▼ LOW", "Low priority"],
+};
+function prioChipHTML(priority) {
+  const c = PRIO_CHIP[priority];
+  return c ? `<span class="chip chip--prio chip--prio-${priority}" title="${c[1]}">${c[0]}</span>` : "";
+}
+
 function cardEl(t) {
   const div = document.createElement("article");
   div.className = "card";
   if (t.priority === "high" || t.priority === "critical") div.classList.add("is-prio-high");
+  if (t.priority === "critical") div.classList.add("is-prio-critical");
   if (t.archived_at) div.classList.add("is-archived");
   const work = cardWorkState(t);
   if (work === "working") {
@@ -468,8 +480,7 @@ function cardEl(t) {
   div.innerHTML = `
     <div class="card__row">
       <span class="card__id">${t.id}</span>
-      ${t.priority === "critical" ? `<span class="chip chip--prio-high">CRIT</span>` : ""}
-      ${t.priority === "high" ? `<span class="chip chip--prio-high">HIGH</span>` : ""}
+      ${prioChipHTML(t.priority)}
       <span class="chip chip--size-${escapeHTML(t.size)}">${escapeHTML(t.size)}</span>
       ${t.assignee ? `<span class="chip chip--assignee">${escapeHTML(t.assignee)}</span>` : ""}
       ${running ? `<span class="chip chip--running" title="Running now: ${escapeHTML(t.running.join(", "))}">${t.running.includes("review") ? "🔍 review" : "▶ agent"}</span>` : ""}

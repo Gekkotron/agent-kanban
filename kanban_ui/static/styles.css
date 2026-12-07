@@ -43,6 +43,23 @@
   --text:     #0F1F3D;
   --muted:    #5C6B82;
   --shadow:   0 1px 2px rgba(0, 0, 0, 0.08), 0 8px 24px rgba(10, 25, 50, 0.10);
+
+  /* Priority — its own red, apart from the accent (which is pink in Cyberpunk
+   * and copper in Horizon), so urgency reads the same in every theme. Each
+   * level differs by more than colour: CRIT is a filled red chip with ▲▲, HIGH
+   * a tinted orange chip with ▲, LOW a hollow grey chip with ▼, matching the
+   * project markers. Blockers share CRIT's red.
+   * Card-side colours sit on the light card surface (AA on white and on the
+   * Horizon cream); --prio-*-panel are for the sidebar's dark panels. */
+  --prio-crit:        #B3122E;
+  --prio-crit-soft:   #FDECEE;
+  --prio-crit-line:   #F3B7C1;
+  --prio-high:        #B93E0B;
+  --prio-high-soft:   #FFF1E8;
+  --prio-high-line:   #F7C9A9;
+  --prio-low:         #5C6B82;
+  --prio-high-panel:  #FF9A5C;
+  --prio-low-panel:   var(--fg-muted);
 }
 
 /* ============ Light theme ============ */
@@ -809,16 +826,18 @@ button { font: inherit; }
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  background: var(--red-soft);
+  color: var(--prio-crit);
+  background: var(--prio-crit-soft);
   padding: 2px 7px;
   border-radius: 8px;
-  border: 1px solid rgba(241, 13, 48, 0.18);
+  border: 1px solid var(--prio-crit-line);
 }
 
 .card.is-prio-high {
-  border-left: 3px solid var(--red);
+  border-left: 3px solid var(--prio-high);
   padding-left: 8px;
 }
+.card.is-prio-critical { border-left-color: var(--prio-crit); }
 
 /* Hidden cards (failed the filter/search) */
 .card.is-hidden { display: none; }
@@ -840,11 +859,12 @@ button { font: inherit; }
   white-space: nowrap;
 }
 
-.chip--prio-high   { background: var(--red); color: #FFFFFF; border-color: var(--red); }
-.chip--prio-low    { background: transparent; }
-.chip--size-S      { background: #EAF6F0; color: #1E7A57; border-color: #C9E5D6; }
-.chip--size-M      { background: #FFF7E0; color: #8C6411; border-color: #F2E1A8; }
-.chip--size-L      { background: #FCE6EA; color: #B40926; border-color: #F4B7C0; }
+.chip--prio      { font-weight: 700; letter-spacing: 0.4px; }
+.chip--prio-critical { background: var(--prio-crit); color: #FFFFFF; border-color: var(--prio-crit); }
+.chip--prio-high   { background: var(--prio-high-soft); color: var(--prio-high); border-color: var(--prio-high-line); }
+.chip--prio-low    { background: transparent; color: var(--prio-low); border-color: var(--card-line); font-weight: 600; }
+/* Size is not urgency: one neutral chip, the letter carries the meaning. */
+.chip[class*="chip--size-"] { font-weight: 600; }
 .chip--assignee    { background: var(--bg-panel-2); color: var(--fg); border-color: transparent; }
 .chip--status      { font-weight: 600; text-transform: uppercase; font-size: 10.5px; }
 
@@ -1399,9 +1419,10 @@ input.field--error {
 }
 
 [data-profile="cyberpunk"] .card.is-prio-high {
-  border-left: 3px solid var(--red);
-  box-shadow: 0 0 14px -4px var(--red), 0 8px 18px rgba(0, 0, 0, 0.40);
+  border-left: 3px solid var(--prio-high);
+  box-shadow: 0 0 14px -4px var(--prio-high), 0 8px 18px rgba(0, 0, 0, 0.40);
 }
+[data-profile="cyberpunk"] .card.is-prio-critical { border-left-color: var(--prio-crit); }
 
 [data-profile="cyberpunk"] .btn--primary {
   background: linear-gradient(135deg, #ff2d92, #c41877);
@@ -1508,9 +1529,10 @@ input.field--error {
 }
 
 [data-profile="horizon"] .card.is-prio-high {
-  border-left: 3px solid var(--red);
-  box-shadow: 0 0 12px -4px var(--red), 0 6px 18px rgba(0, 0, 0, 0.40);
+  border-left: 3px solid var(--prio-high);
+  box-shadow: 0 0 12px -4px var(--prio-high), 0 6px 18px rgba(0, 0, 0, 0.40);
 }
+[data-profile="horizon"] .card.is-prio-critical { border-left-color: var(--prio-crit); }
 
 [data-profile="horizon"] .btn--primary {
   background: linear-gradient(135deg, #e09a64, #8a4f2c);
@@ -1749,7 +1771,10 @@ input.field--error {
 
 .proj__auto { font-size: 11px; line-height: 1; flex-shrink: 0; }
 .sidebar.is-collapsed .proj__auto { display: none; }
-.proj__prio { font-size: 10px; line-height: 1; flex-shrink: 0; color: var(--red); }
+.proj__prio { font-size: 10px; line-height: 1; flex-shrink: 0; color: var(--prio-high-panel); }
+.proj__prio--low { color: var(--prio-low-panel); }
+:root[data-theme="light"]:not([data-profile="cyberpunk"]):not([data-profile="horizon"]) .proj__prio { color: var(--prio-high); }
+:root[data-theme="light"]:not([data-profile="cyberpunk"]):not([data-profile="horizon"]) .proj__prio--low { color: var(--prio-low); }
 .sidebar.is-collapsed .proj__prio { display: none; }
 .review-row { display: flex; align-items: center; gap: 10px; }
 .review-row .btn:disabled { opacity: .5; cursor: not-allowed; }
@@ -1790,8 +1815,8 @@ input.field--error {
   z-index: 2;
   pointer-events: none;
 }
-.td[data-priority="high"]::before,
-.td[data-priority="critical"]::before { background: var(--red); }
+.td[data-priority="high"]::before { background: var(--prio-high); }
+.td[data-priority="critical"]::before { background: var(--prio-crit); }
 .td[data-priority="critical"]::before { width: 6px; }
 
 /* ---- Head ---- */
@@ -1972,9 +1997,9 @@ input.field--error {
 .prop input::placeholder,
 .prop textarea::placeholder { color: var(--muted); opacity: .75; }
 
-.td[data-priority="critical"] #m-priority,
-.td[data-priority="high"] #m-priority { color: var(--red); font-weight: 600; }
-.td[data-priority="low"] #m-priority { color: var(--muted); }
+.td[data-priority="critical"] #m-priority { color: var(--prio-crit); font-weight: 600; }
+.td[data-priority="high"] #m-priority { color: var(--prio-high); font-weight: 600; }
+.td[data-priority="low"] #m-priority { color: var(--prio-low); }
 
 .prop textarea {
   display: block;
