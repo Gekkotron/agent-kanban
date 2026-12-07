@@ -1042,6 +1042,140 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
+  /api/tasks/{task_id}/attachments:
+    post:
+      summary: Add Attachment
+      description: 'Attach an image to a card. Send the file itself as the request
+        body
+
+        (PNG, JPEG, GIF or WebP, at most 10 MB); its type is read from the file.'
+      operationId: add_attachment_api_tasks__task_id__attachments_post
+      parameters:
+      - name: task_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Task Id
+      - name: filename
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            maxLength: 255
+          - type: 'null'
+          description: shown name of the image
+          title: Filename
+        description: shown name of the image
+      - name: x-kanban-actor
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: X-Kanban-Actor
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Add Attachment Api Tasks  Task Id  Attachments Post
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+      requestBody:
+        required: true
+        content:
+          image/png:
+            schema:
+              type: string
+              format: binary
+          image/jpeg:
+            schema:
+              type: string
+              format: binary
+          image/gif:
+            schema:
+              type: string
+              format: binary
+          image/webp:
+            schema:
+              type: string
+              format: binary
+  /api/tasks/{task_id}/attachments/{att_id}:
+    get:
+      summary: Get Attachment
+      operationId: get_attachment_api_tasks__task_id__attachments__att_id__get
+      parameters:
+      - name: task_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Task Id
+      - name: att_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Att Id
+      responses:
+        '200':
+          description: Successful Response
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    delete:
+      summary: Delete Attachment
+      operationId: delete_attachment_api_tasks__task_id__attachments__att_id__delete
+      parameters:
+      - name: task_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Task Id
+      - name: att_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Att Id
+      - name: x-kanban-actor
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: X-Kanban-Actor
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                title: Response Delete Attachment Api Tasks  Task Id  Attachments  Att
+                  Id  Delete
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
   /api/tasks/{task_id}/blockers:
     post:
       summary: Set Blockers

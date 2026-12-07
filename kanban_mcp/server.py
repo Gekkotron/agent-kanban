@@ -304,9 +304,10 @@ def kanban_my_active(
 
 @mcp.tool()
 def kanban_get(task_id: str, history_limit: int = DEFAULT_HISTORY_LIMIT) -> dict[str, Any]:
-    """Full task card: description, acceptance, links, blockers and the
-    newest ``history_limit`` history rows (``history_total`` tells how many
-    exist; use kanban_history for older ones)."""
+    """Full task card: description, acceptance, links, blockers, attached
+    images (``attachments[].path`` is the image file on this machine: open it
+    to see the screenshot) and the newest ``history_limit`` history rows
+    (``history_total`` tells how many exist; use kanban_history for older ones)."""
     try:
         t = _get_store().get_task(task_id, history_limit=max(0, history_limit))
     except Exception as e:

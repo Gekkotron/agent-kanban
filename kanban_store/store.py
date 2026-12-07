@@ -25,6 +25,8 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import secrets
 import sqlite3
 import threading
 
@@ -54,6 +56,39 @@ STATUSES: list[str] = [
 # Link types accepted by add_link / create_task(links=...).
 # ``plan`` — a planning document (e.g. a Claude Code plan-mode file).
 LINK_TYPES: tuple[str, ...] = ("memory", "file", "pr", "url", "plan")
+
+# Images attached to cards (T-323). The type comes from the file's signature,
+# never from its name or the client's Content-Type; SVG is left out on purpose
+# (it can carry script).
+ATTACHMENT_MAX_BYTES = 10 * 1024 * 1024
+ATTACHMENT_MAX_PER_TASK = 20
+_IMAGE_EXT = {"image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp"}
+
+
+class AttachmentTooLarge(ValueError):
+    """The image is over ATTACHMENT_MAX_BYTES."""
+
+
+def sniff_image(data: bytes) -> tuple[str, str] | None:
+    """``(mime, extension)`` for a PNG, JPEG, GIF or WebP image, else None."""
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        mime = "image/png"
+    elif data.startswith(b"\xff\xd8\xff"):
+        mime = "image/jpeg"
+    elif data.startswith((b"GIF87a", b"GIF89a")):
+        mime = "image/gif"
+    elif len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        mime = "image/webp"
+    else:
+        return None
+    return mime, _IMAGE_EXT[mime]
+
+
+def _clean_filename(name: str | None, ext: str) -> str:
+    base = (name or "").replace("\\", "/").rsplit("/", 1)[-1]
+    base = re.sub(r"[\x00-\x1f\x7f]", "", base).strip()[:120]
+    return base or f"image.{ext}"
+
 
 # Statuses in which a blocker counts as resolved.
 RESOLVED_STATUSES: tuple[str, ...] = ("done", "cancelled")
@@ -181,6 +216,8 @@ class Task:
     history_total: int = 0
     blockers: list[str] = field(default_factory=list)
     agent: dict | None = None
+    # [{id, filename, mime, size, created_at, actor, url, path}], upload order
+    attachments: list[dict[str, Any]] = field(default_factory=list)
 
     def to_public(self) -> dict[str, Any]:
         d = asdict(self)
@@ -294,11 +331,26 @@ class Store:
 
     _lock = threading.RLock()
 
-    def __init__(self, db_path: str | Path | None = None, *, create: bool = True):
+    def __init__(
+        self,
+        db_path: str | Path | None = None,
+        *,
+        create: bool = True,
+        attachments_dir: str | Path | None = None,
+    ):
         """``create=False`` refuses to start a new, empty database: used by
         the MCP server, where a wrong ``KANBAN_DB`` would otherwise give the
         agent an empty board of its own instead of an error."""
         self.db_path = Path(db_path) if db_path is not None else _default_db_path()
+        # Image files live beside the database, so a throwaway database (tests,
+        # a second board) never writes into the real board's folder.
+        env_dir = os.environ.get("KANBAN_ATTACHMENTS_DIR", "").strip()
+        if attachments_dir is not None:
+            self.attachments_dir = Path(attachments_dir)
+        elif env_dir:
+            self.attachments_dir = Path(os.path.expanduser(env_dir))
+        else:
+            self.attachments_dir = self.db_path.parent / "kanban_data" / "attachments"
         if not create and not self.db_path.exists():
             raise FileNotFoundError(
                 f"kanban database not found: {self.db_path} — check KANBAN_DB "
@@ -333,12 +385,18 @@ class Store:
             self._migrate_v6()
             self._migrate_v7()
             self._migrate_v8()
+            self._migrate_v9()
 
     def _schema_version(self) -> int:
         row = self._conn.execute(
             "SELECT value FROM meta WHERE key='schema_version'"
         ).fetchone()
         return int(row["value"]) if row else 1
+
+    def _migrate_v9(self) -> None:
+        """v8 → v9: task_attachments table (via schema.sql)."""
+        if self._schema_version() < 9:
+            self._conn.execute("UPDATE meta SET value='9' WHERE key='schema_version'")
 
     def _migrate_v8(self) -> None:
         """v7 → v8: settings table (via schema.sql) + projects.max_workers
@@ -900,6 +958,125 @@ class Store:
                 (task_id, type_, value),
             )
             return cur.rowcount > 0
+
+    # ------------------------------------------------------------------
+    # Attachments (images)
+    # ------------------------------------------------------------------
+
+    def _attachment_public(self, r: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
+        ext = _IMAGE_EXT.get(r["mime"], "bin")
+        return {
+            "id": r["id"],
+            "filename": r["filename"],
+            "mime": r["mime"],
+            "size": r["size"],
+            "created_at": r["created_at"],
+            "actor": r["actor"],
+            "url": f"/api/tasks/{r['task_id']}/attachments/{r['id']}",
+            "path": str(self._attachment_file(r["task_id"], r["id"], ext)),
+        }
+
+    def _attachment_file(self, task_id: str, att_id: str, ext: str) -> Path:
+        return (self.attachments_dir / task_id / f"{att_id}.{ext}").resolve()
+
+    def add_attachment(
+        self,
+        task_id: str,
+        data: bytes,
+        *,
+        filename: str | None = None,
+        actor: str = "user",
+    ) -> dict[str, Any]:
+        """Store an image for a card and log it. ``ValueError`` for a file that
+        is not a PNG/JPEG/GIF/WebP image or a card that is full,
+        ``AttachmentTooLarge`` past the size limit, ``KeyError`` for an
+        unknown card."""
+        if len(data) > ATTACHMENT_MAX_BYTES:
+            raise AttachmentTooLarge(
+                f"image is {len(data) // (1024 * 1024)} MB; the limit is "
+                f"{ATTACHMENT_MAX_BYTES // (1024 * 1024)} MB"
+            )
+        sniffed = sniff_image(data)
+        if sniffed is None:
+            raise ValueError("only PNG, JPEG, GIF or WebP images can be attached")
+        mime, ext = sniffed
+        row = {
+            "id": secrets.token_hex(8),
+            "task_id": task_id,
+            "filename": _clean_filename(filename, ext),
+            "mime": mime,
+            "size": len(data),
+            "created_at": _now(),
+            "actor": actor or "user",
+        }
+        path = self._attachment_file(task_id, row["id"], ext)
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                if not self._task_exists(task_id):
+                    raise KeyError(task_id)
+                n = self._conn.execute(
+                    "SELECT COUNT(*) AS n FROM task_attachments WHERE task_id=?", (task_id,)
+                ).fetchone()["n"]
+                if n >= ATTACHMENT_MAX_PER_TASK:
+                    raise ValueError(
+                        f"a card holds at most {ATTACHMENT_MAX_PER_TASK} images; "
+                        "remove one first"
+                    )
+                self._conn.execute(
+                    """INSERT INTO task_attachments
+                       (id, task_id, filename, mime, size, created_at, actor)
+                       VALUES (:id, :task_id, :filename, :mime, :size, :created_at, :actor)""",
+                    row,
+                )
+                self._insert_history(
+                    task_id, row["created_at"], row["actor"], "attach", None, None,
+                    row["filename"],
+                )
+                path.parent.mkdir(parents=True, exist_ok=True)
+                tmp = path.with_name(path.name + ".part")
+                tmp.write_bytes(data)
+                tmp.replace(path)
+                self._conn.execute("COMMIT")
+            except BaseException:
+                self._conn.execute("ROLLBACK")
+                path.unlink(missing_ok=True)
+                raise
+        return self._attachment_public(row)
+
+    def get_attachment(
+        self, task_id: str, att_id: str
+    ) -> tuple[dict[str, Any], Path] | None:
+        """``(metadata, file path)`` of one of the card's images, or None."""
+        with self._lock:
+            r = self._conn.execute(
+                "SELECT * FROM task_attachments WHERE id=? AND task_id=?", (att_id, task_id)
+            ).fetchone()
+        if r is None:
+            return None
+        meta = self._attachment_public(r)
+        return meta, Path(meta["path"])
+
+    def delete_attachment(self, task_id: str, att_id: str, *, actor: str = "user") -> bool:
+        """Remove an image (row and file) and log it. False if there was none."""
+        with self._lock:
+            r = self._conn.execute(
+                "SELECT * FROM task_attachments WHERE id=? AND task_id=?", (att_id, task_id)
+            ).fetchone()
+            if r is None:
+                return False
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                self._conn.execute("DELETE FROM task_attachments WHERE id=?", (att_id,))
+                self._insert_history(
+                    task_id, _now(), actor, "detach", None, None, r["filename"]
+                )
+                self._conn.execute("COMMIT")
+            except BaseException:
+                self._conn.execute("ROLLBACK")
+                raise
+        Path(self._attachment_public(r)["path"]).unlink(missing_ok=True)
+        return True
 
     def set_blockers(
         self, task_id: str, blocker_ids: list[str], *, actor: str = "user"
@@ -1491,6 +1668,12 @@ class Store:
                 chunk,
             ).fetchall():
                 by_id[r["task_id"]].blockers.append(r["blocker_id"])
+            for r in self._conn.execute(
+                f"SELECT * FROM task_attachments WHERE task_id IN ({ph}) "
+                "ORDER BY created_at, rowid",
+                chunk,
+            ).fetchall():
+                by_id[r["task_id"]].attachments.append(self._attachment_public(r))
 
     @staticmethod
     def _row_to_history(r: sqlite3.Row) -> TaskHistory:

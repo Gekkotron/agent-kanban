@@ -91,6 +91,7 @@ Description:
 <description>
 Acceptance:
 <acceptance, or "none given: define it in your plan">
+Images: <only if the card has attachments: one `path` from GET /api/tasks/<T-012> per line; open each with your Read tool>
 
 Board API: POST /api/tasks/<T-012>/move {"to_status","comment","expected_from"};
 POST /api/tasks/<T-012>/comment {"text"}; POST /api/tasks/<T-012>/links {"type":"pr","value":url}.
