@@ -153,6 +153,15 @@ class Gh:
             parts.append((out or err)[-1500:])
         return "\n".join(parts)
 
+    def merge_methods(self, url: str) -> list[str]:
+        """The methods of MERGE_METHODS that the PR's repository allows, in that order."""
+        repo = "/".join(url.split("/")[3:5])
+        data = json.loads(self._must("api", f"repos/{repo}"))
+        flags = {"merge": "allow_merge_commit", "squash": "allow_squash_merge"}
+        if not any(f in data for f in flags.values()):
+            return list(MERGE_METHODS)  # settings not visible to this token: don't guess
+        return [m for m in MERGE_METHODS if data.get(flags[m])]
+
     def merge(self, url: str, method: str, sha: str) -> tuple[str, str]:
         if method not in MERGE_METHODS:
             return "refused", f"invalid merge method {method!r}"
