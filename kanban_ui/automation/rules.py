@@ -713,6 +713,7 @@ class CommandRunner:
             self._running[(key, task_id)] = {**job, "pid": pid,
                                              "started_at": row["started_at"], "_task": watcher}
             log.info("run_command: re-attached to pid %s for %s (%s)", pid, task_id, job["rule"])
+            live.publish({"type": "jobs", "id": task_id})
 
         cutoff = _now() - self.ORPHAN_TTL
         for row in (r for r in rows if r["state"] == "queued"):
@@ -753,6 +754,7 @@ class CommandRunner:
                 self.history.insert(0, {"ts": _ts(), "rule": job["rule"],
                                         "task_id": job["task_id"], "pid": pid, "rc": None})
                 self.history = self.history[:20]
+                live.publish({"type": "jobs", "id": job["task_id"]})
                 self.drain(job["key"])
 
     def drain(self, key: str | None = None) -> None:

@@ -1,6 +1,7 @@
 """Live updates: the /ws hub and its publish points."""
 from __future__ import annotations
 
+import asyncio
 import threading
 import time
 
@@ -158,3 +159,45 @@ def test_project_create_is_published(client, ws):
     pid = f"lv-{int(time.time()) % 100000}"
     assert client.post("/api/projects", json={"id": pid, "name": "New"}).status_code == 201
     _wait_for(ws, lambda m: m == {"type": "project", "id": pid})
+
+
+def test_feed_skips_lookups_without_clients(monkeypatch):
+    from kanban_ui.automation.events import EventFeed
+    store = main._store
+    _card()
+    feed = EventFeed(store)
+    row = store.history_since(0, limit=1)[0]
+    calls = []
+    real = store.get_task
+    monkeypatch.setattr(store, "get_task", lambda *a, **k: calls.append(a) or real(*a, **k))
+    assert live.client_count() == 0
+    feed._publish_live(row)
+    assert calls == []
+
+
+def test_stalled_client_is_dropped(client, monkeypatch):
+    monkeypatch.setattr(live, "SEND_TIMEOUT", 0.2)
+    real_send = live.WebSocket.send_json
+    slow = {}
+
+    async def send(self, data, *a, **k):
+        if slow.get("ws") is self and data.get("type") != "hello":
+            await asyncio.sleep(5)  # a stalled peer
+        return await real_send(self, data, *a, **k)
+
+    monkeypatch.setattr(live.WebSocket, "send_json", send)
+    before = live.client_count()
+    with client.websocket_connect("/ws") as good:
+        good.receive_json()
+        with client.websocket_connect("/ws") as bad:
+            bad.receive_json()
+            assert live.client_count() == before + 2
+            slow["ws"] = list(live._clients)[-1]
+            live.publish({"type": "autopilot"})
+            _wait_for(good, lambda m: m == {"type": "autopilot"})
+            deadline = time.monotonic() + 3
+            while live.client_count() != before + 1 and time.monotonic() < deadline:
+                time.sleep(0.02)
+            assert live.client_count() == before + 1
+            live.publish({"type": "project", "id": "x"})
+            _wait_for(good, lambda m: m == {"type": "project", "id": "x"})

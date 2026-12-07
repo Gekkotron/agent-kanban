@@ -87,6 +87,7 @@ class EventFeed:
             os.environ.get("KANBAN_EVENTS_INTERVAL", "1")
         )
         self.cursor = store.max_history_id()
+        self._project_ids: dict[str, str | None] = {}
         self._wake = asyncio.Event()
         self._stop = asyncio.Event()
         _status["cursor"] = self.cursor
@@ -99,6 +100,7 @@ class EventFeed:
         """Dispatch every new history row (up to ``max_rows``). Returns the count."""
         done = 0
         quiet = _quiet_actors()
+        self._project_ids = {}  # task id -> project id, valid for this batch only
         while done < max_rows:
             rows = self.store.history_since(self.cursor, limit=min(200, max_rows - done))
             if not rows:
@@ -117,11 +119,16 @@ class EventFeed:
         return done
 
     def _publish_live(self, row: TaskHistory) -> None:
+        if live.client_count() == 0:
+            return
         try:
-            task = self.store.get_task(row.task_id, history_limit=0)
-            if task is not None:
+            if row.task_id not in self._project_ids:
+                task = self.store.get_task(row.task_id, history_limit=0)
+                self._project_ids[row.task_id] = task.project_id if task else None
+            project_id = self._project_ids[row.task_id]
+            if project_id is not None:
                 live.publish({"type": "task", "id": row.task_id,
-                              "project_id": task.project_id, "action": row.action})
+                              "project_id": project_id, "action": row.action})
         except Exception:  # noqa: BLE001 — live updates must not stop the feed
             log.debug("live publish for history row %s failed", row.id, exc_info=True)
 
