@@ -94,6 +94,8 @@ def _clean_filename(name: str | None, ext: str) -> str:
 RESOLVED_STATUSES: tuple[str, ...] = ("done", "cancelled")
 
 PRIORITIES: tuple[str, ...] = ("critical", "high", "normal", "low")
+# A project's priority: the autopilot takes high projects' cards first, low last.
+PROJECT_PRIORITIES: tuple[str, ...] = ("high", "normal", "low")
 SIZES: tuple[str, ...] = ("S", "M", "L", "XL")
 
 # Spellings agents and people actually use for columns → canonical id.
@@ -240,7 +242,7 @@ class Project:
     needs_me: int = 0
     auto_merge: bool = False
     max_workers: int | None = None
-    high_priority: bool = False
+    priority: str = "normal"  # high | normal | low (PROJECT_PRIORITIES)
     description: str = ""
     goal: str = ""
 
@@ -391,12 +393,49 @@ class Store:
             self._migrate_v9()
             self._migrate_v10()
             self._migrate_v11()
+            self._migrate_v12()
 
     def _schema_version(self) -> int:
         row = self._conn.execute(
             "SELECT value FROM meta WHERE key='schema_version'"
         ).fetchone()
         return int(row["value"]) if row else 1
+
+    def _migrate_v12(self) -> None:
+        """v11 → v12: projects.priority (high | normal | low) replaces the
+        high_priority on/off switch: a switched-on project becomes 'high'.
+
+        One IMMEDIATE transaction, with the columns and the version read inside
+        it: the board and MCP processes share the file, and a process that opens
+        it mid-migration (or after a crash between the steps) must not skip the
+        mapping. The mapping is keyed on the stored version, not on the column
+        being present, so an interrupted run is simply redone.
+
+        high_priority is left in place (nothing reads it any more): a board
+        process still running the old code writes it on every project PATCH,
+        and dropping it would turn those requests into 500s until a restart.
+        A later migration can drop it once no process writes it."""
+        self._conn.execute("BEGIN IMMEDIATE")
+        try:
+            if self._schema_version() < 12:
+                cols = {
+                    r[1]
+                    for r in self._conn.execute("PRAGMA table_info(projects)").fetchall()
+                }
+                if "priority" not in cols:
+                    self._conn.execute(
+                        "ALTER TABLE projects ADD COLUMN priority "
+                        "TEXT NOT NULL DEFAULT 'normal'"
+                    )
+                if "high_priority" in cols:
+                    self._conn.execute(
+                        "UPDATE projects SET priority='high' WHERE high_priority != 0"
+                    )
+                self._conn.execute("UPDATE meta SET value='12' WHERE key='schema_version'")
+            self._conn.execute("COMMIT")
+        except BaseException:
+            self._conn.execute("ROLLBACK")
+            raise
 
     def _migrate_v11(self) -> None:
         """v10 → v11: projects.description + projects.goal (free text, '' = not set);
@@ -414,7 +453,8 @@ class Store:
         """v9 → v10: projects.high_priority (0/1): the autopilot picks these
         projects' Approved cards first and holds a worker slot for them."""
         cols = {r[1] for r in self._conn.execute("PRAGMA table_info(projects)").fetchall()}
-        if "high_priority" not in cols:
+        # v12 replaced the column with projects.priority: never bring it back.
+        if "high_priority" not in cols and "priority" not in cols:
             self._conn.execute(
                 "ALTER TABLE projects ADD COLUMN high_priority INTEGER NOT NULL DEFAULT 0"
             )
@@ -1519,17 +1559,23 @@ class Store:
         path: str | None = None,
         auto_merge: bool | None = None,
         max_workers: int | None | object = UNSET,
-        high_priority: bool | None = None,
+        priority: str | None = None,
         description: str | None = None,
         goal: str | None = None,
     ) -> Project:
+        if priority is not None and (
+            not isinstance(priority, str) or priority not in PROJECT_PRIORITIES
+        ):
+            raise ValueError(
+                f"priority must be one of {list(PROJECT_PRIORITIES)}, got {priority!r}"
+            )
         sets: list[str] = []
         params: list[Any] = []
         # path is forwarded as-is (None means "leave alone", "" means "clear").
         for col, val in (
             ("name", name), ("color", color), ("icon", icon),
             ("sort_order", sort_order), ("path", path),
-            ("description", description), ("goal", goal),
+            ("description", description), ("goal", goal), ("priority", priority),
         ):
             if val is not None:
                 sets.append(f"{col} = ?")
@@ -1541,9 +1587,6 @@ class Store:
         if max_workers is not UNSET:
             sets.append("max_workers = ?")
             params.append(max_workers)
-        if high_priority is not None:
-            sets.append("high_priority = ?")
-            params.append(1 if high_priority else 0)
         if not sets:
             p = self.get_project(project_id)
             if p is None:
@@ -1661,9 +1704,7 @@ class Store:
             path=row["path"] if "path" in row.keys() else None,
             auto_merge=bool(row["auto_merge"]) if "auto_merge" in row.keys() else False,
             max_workers=row["max_workers"] if "max_workers" in row.keys() else None,
-            high_priority=(
-                bool(row["high_priority"]) if "high_priority" in row.keys() else False
-            ),
+            priority=row["priority"] if "priority" in row.keys() else "normal",
             description=row["description"] if "description" in row.keys() else "",
             goal=row["goal"] if "goal" in row.keys() else "",
         )

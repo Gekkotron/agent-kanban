@@ -420,12 +420,13 @@
           <span class="field__hint">Empty: use the board default.</span>
         </div>
         <div class="field">
-          <label>Priority</label>
-          <label class="field__check">
-            <input type="checkbox" id="p-high-priority" />
-            High priority
-          </label>
-          <span class="field__hint">The autopilot starts this project's Approved cards before other projects' and keeps a worker slot for it while it has cards waiting.</span>
+          <label for="p-priority">Priority</label>
+          <select id="p-priority">
+            <option value="high">High</option>
+            <option value="normal" selected>Normal</option>
+            <option value="low">Low</option>
+          </select>
+          <span class="field__hint">The autopilot starts High projects' Approved cards first and Low ones last. A High project also keeps a worker slot while it has cards waiting.</span>
         </div>
         <div class="field">
           <label>Color</label>

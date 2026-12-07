@@ -53,15 +53,6 @@ def test_project_max_workers_patch(client):
     assert client.patch("/api/projects/mwp", json={"max_workers": 0}).status_code == 422
 
 
-def test_project_high_priority_patch(client):
-    main._store.create_project("hpp", "HPP")
-    assert client.get("/api/projects").json()["projects"][-1]["high_priority"] is False
-    r = client.patch("/api/projects/hpp", json={"high_priority": True})
-    assert r.status_code == 200 and r.json()["high_priority"] is True
-    assert client.patch("/api/projects/hpp", json={"name": "Renamed"}).json()["high_priority"] is True
-    assert client.patch("/api/projects/hpp", json={"high_priority": 1}).status_code == 422
-    assert client.patch("/api/projects/hpp", json={"high_priority": False}).json()["high_priority"] is False
-
 
 def test_autopilot_enabled_default_false(client):
     assert client.get("/api/settings").json()["autopilot_enabled"] is False

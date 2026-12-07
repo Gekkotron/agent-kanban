@@ -1656,11 +1656,16 @@ components:
             minimum: 1.0
           - type: 'null'
           title: Max Workers
-        high_priority:
-          anyOf:
-          - type: boolean
-          - type: 'null'
-          title: High Priority
+        priority:
+          type: string
+          enum:
+          - high
+          - normal
+          - low
+          title: Priority
+          description: The autopilot takes high projects' Approved cards first and
+            low ones last; a high project with cards waiting and no worker running
+            holds one worker slot.
         description:
           anyOf:
           - type: string
