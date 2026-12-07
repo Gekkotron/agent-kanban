@@ -4,6 +4,10 @@
 
 ### Added
 
+- **Approve from the card dialog.** A Backlog card's dialog shows an
+  "Approve" button that moves it to Approved, recorded as you (as a drag
+  would be). The dialog stays open and keeps unsaved edits; if the card was
+  moved in the meantime, it says so and doesn't move it.
 - **Running workers in the sidebar.** Each project row shows a small
   "● N" pill with how many workers are running for it (the same workers the
   Agents panel lists); with the sidebar collapsed, the count sits on the
