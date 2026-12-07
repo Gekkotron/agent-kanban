@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Changed
+
+- **Card priority colours.** Priority has its own colours, apart from the
+  theme accent, so it reads the same in Standard, Cyberpunk and Horizon.
+  Each level is marked by more than colour, with the sidebar's project
+  glyphs: `▲▲ CRIT` is a filled red chip, `▲ HIGH` a tinted orange chip,
+  `▼ LOW` a hollow grey chip, and Normal has none. Critical cards get a red
+  stripe, High an orange one. Size chips (S/M/L) are neutral instead of
+  green/amber/red, and blocker labels use the Critical red. All chip text
+  meets WCAG AA contrast on every card surface; a test checks it from the CSS.
+
 ### Added
 
 - **Approve from the card dialog.** A Backlog card's dialog shows an
