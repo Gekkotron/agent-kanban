@@ -54,8 +54,8 @@ Count them, never message their workers, and release them only through step 2 be
 
 ## Notes file
 
-`kanban_data/main-agent-notes.md` (in the agent-kanban repo; create it when you first need it) is the one thing you
-remember across fresh starts. Only you write it. Keep one short line per item, under two headings:
+`kanban_data/main-agent-notes.md` (in the agent-kanban repo; create it with both headings at your first tick, even
+with nothing to note) is the one thing you remember across fresh starts. Only you write it. Keep one short line per item, under two headings:
 
 - `## Standing instructions`: each lasting instruction the human gives you in this tab (e.g. "agent-kanban cards first",
   "skip project X until Friday"), with the date. Remove a line when the human lifts it.
@@ -104,6 +104,7 @@ when the board has work and you are idle; each one means run one tick above. Wor
 The board's autopilot sync (every 60 s) keeps card worker status and question relay; the main agent never edits `sync-state.json`.
 Every few ticks (6 by default, `KANBAN_MAIN_FRESH_EVERY` on the board), the tick finds you idle, types `/clear` in your tab
 and sends your first message again with the tick: a fresh conversation. Start it from the notes file and the state files.
+The tick before that one asks you to bring the notes file up to date, and the autopilot clears nothing until the file exists.
 
 ## Worker brief (fill the <…> parts)
 

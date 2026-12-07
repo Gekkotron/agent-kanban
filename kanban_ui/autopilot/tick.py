@@ -6,6 +6,13 @@ Fresh start: kanban-main's conversation would otherwise grow all day (every tick
 reply stays in it). Once it has had ``config.fresh_every()`` ticks, the next tick that finds it idle
 types ``/clear`` in its tab (a terminal tab, so ``se chat clear`` does not apply) and sends the first
 message with the tick. Its memory is the board, the state files and kanban_data/main-agent-notes.md.
+
+Two guards. The last tick of a conversation also asks the agent to save its notes, and nothing is
+cleared until the notes file exists: a conversation that never wrote it (one opened before this
+feature) keeps its standing instructions. And ``/clear`` starts no provider turn, so se may keep
+answering ``prompt_pending`` after it: the tick waits for that delivery to end, abandons it if it is
+still held, and remembers that a cleared conversation is owed its first message instead of clearing
+again.
 """
 from __future__ import annotations
 
@@ -20,9 +27,11 @@ from kanban_ui.autopilot import config, slots, sync
 log = logging.getLogger("kanban.autopilot")
 
 _main: dict = {"state": None, "at": None}
-# ticks sent to kanban-main's current conversation; the board starting counts as a fresh start
-_fresh: dict = {"ticks": 0}
-CLEAR_SETTLE = 3.0  # seconds for the tab to start its new conversation after /clear
+# ticks: sent to kanban-main's current conversation; the board starting counts as a fresh start.
+# cleared: /clear went through but the new conversation has not had its first message yet.
+_fresh: dict = {"ticks": 0, "cleared": False}
+# se gives up on a turn start after 10 s (prompt_stalled); must stay under sync.TIMEOUT
+CLEAR_WAIT_MS = 15000
 
 
 def last_main() -> dict:
@@ -99,9 +108,22 @@ class TickSe:
                   "--prompt", prompt, "--output", "json")
 
     def clear(self, worktree: str, label: str) -> None:
-        """Type /clear in the agent's terminal tab: a new conversation in place, the old one kept in history."""
+        """Type /clear in the agent's terminal tab: a new conversation in place, the old one kept in history.
+
+        /clear is a local command: no provider turn starts, so se keeps the send in "prompt delivery"
+        until it gives up (prompt_stalled, ~10 s) and answers prompt_pending to sends meanwhile. Wait
+        for that to end, whichever way: idle and prompt_stalled both mean the tab takes a prompt again.
+        """
         self.send(worktree, label, "/clear")
-        time.sleep(CLEAR_SETTLE)
+        try:
+            self._run("agent", "wait", "--worktree", worktree, "--to", f"label:{label}", "--idle",
+                      "--timeout-ms", str(CLEAR_WAIT_MS), "--output", "json")
+        except SeError as e:
+            log.info("autopilot tick: wait after /clear ended with: %s", e)
+
+    def abandon(self, worktree: str, label: str) -> None:
+        """Drop a delivery se still holds for the tab (what `se instructions orchestration` says to do)."""
+        self._run("agent", "interrupt", "--worktree", worktree, "--to", f"label:{label}", "--output", "json")
 
 
 def _notify(msg: str) -> None:
@@ -115,6 +137,13 @@ def _notify(msg: str) -> None:
 def _read(name: str) -> str:
     text = config.brief_path(name).read_text()
     return text.replace("{root}", str(config.root())).replace("{board}", config.board_url())
+
+
+NOTES = "kanban_data/main-agent-notes.md"
+
+
+def _notes_path():
+    return config.state_dir() / "main-agent-notes.md"
 
 
 def _decide(force, se, summary, notify) -> str:
@@ -143,25 +172,46 @@ def _decide(force, se, summary, notify) -> str:
             se.open_tab(root, config.LABEL, _read("first-message.md"))
         except Exception as e:
             return f"open failed: {e}"
-        _fresh["ticks"] = 0
+        _fresh.update(ticks=0, cleared=False)
         notify(f"{config.LABEL} started ({approved} approved cards).")
         return f"opened {config.LABEL} (approved={approved})"
     if state == "idle":
         counts = f"(approved={approved} running={running} free={free})"
         every = config.fresh_every()
-        fresh, fresh_err = every > 0 and _fresh["ticks"] >= every, None
+        cleared = _fresh["cleared"]  # an earlier tick cleared the tab but could not send: no second /clear
+        due = not cleared and every > 0 and _fresh["ticks"] >= every
+        note = ""
+        if due and not _notes_path().exists():
+            # the conversation never saved its notes (it predates the notes file, or ignored the ask):
+            # clearing it would lose the human's standing instructions. Ask again, clear once it exists.
+            due, note = False, f"; fresh start waits for {NOTES}"
         msg = _read("tick-message.md")
         try:
-            if fresh:
+            if due:
                 try:
                     se.clear(root, config.LABEL)
                 except Exception as e:
                     if "prompt_pending" in getattr(e, "codes", ()):
                         raise
-                    fresh, fresh_err = False, e  # keep the old conversation; try again next tick
+                    due, note = False, f"; fresh start failed: {e}"  # keep the old conversation; try next tick
                 else:
-                    msg = _read("first-message.md") + "\n\n" + msg
-            se.send(root, config.LABEL, msg)
+                    cleared = _fresh["cleared"] = True
+            if cleared:
+                msg = _read("first-message.md") + "\n\n" + msg
+            if every > 0 and (1 if cleared else _fresh["ticks"] + 1) >= every:
+                msg += "\n\n" + _read("save-notes-message.md")  # this conversation's last tick
+            try:
+                se.send(root, config.LABEL, msg)
+            except Exception as e:
+                if not cleared or "prompt_pending" not in getattr(e, "codes", ()):
+                    raise
+                # se still holds the /clear it delivered (no turn ever starts for it): Enter would do
+                # nothing, so drop that delivery and send again
+                try:
+                    se.abandon(root, config.LABEL)
+                    se.send(root, config.LABEL, msg)
+                except Exception as e2:
+                    return f"send failed: {config.LABEL} takes no prompt after /clear ({e2}; first: {e})"
         except Exception as e:
             if "prompt_pending" in getattr(e, "codes", ()):
                 # a held prompt (a stalled paste, or a tab an older build opened with --prefill) waits for
@@ -169,10 +219,10 @@ def _decide(force, se, summary, notify) -> str:
                 notify(f"Press Enter in the {config.LABEL} tab: a prompt is waiting there.")
                 return f"skip: {config.LABEL} has a prompt waiting, press Enter in its tab"
             return f"send failed: {e}"
-        _fresh["ticks"] = 1 if fresh else _fresh["ticks"] + 1
-        if fresh:
+        _fresh.update(ticks=1 if cleared else _fresh["ticks"] + 1, cleared=False)
+        if cleared:
             return f"fresh start + tick sent {counts}"
-        return f"tick sent {counts}" + (f"; fresh start failed: {fresh_err}" if fresh_err else "")
+        return f"tick sent {counts}{note}"
     return f"skip: {config.LABEL} is {state}" + (f" ({phase})" if phase else "")
 
 

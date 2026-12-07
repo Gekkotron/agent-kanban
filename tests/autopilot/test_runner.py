@@ -258,3 +258,13 @@ async def test_failed_fresh_start_sets_last_error(store):
     r = make(store, Fakes(tick_result=res))
     await run_for(r, 0.2)
     assert r.status()["tick"]["last_error"] == res
+
+
+@pytest.mark.asyncio
+async def test_stuck_fresh_start_sets_last_error(store):
+    # a tab that takes no prompt after /clear must show on the board, not pass as a quiet skip
+    store.update_settings(autopilot_enabled=1)
+    res = "send failed: kanban-main takes no prompt after /clear (x; first: y)"
+    r = make(store, Fakes(tick_result=res))
+    await run_for(r, 0.2)
+    assert r.status()["tick"]["last_error"] == res
