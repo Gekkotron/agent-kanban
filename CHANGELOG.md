@@ -4,6 +4,10 @@
 
 ### Added
 
+- **Approve from the card dialog.** A Backlog card's dialog shows an
+  "Approve" button that moves it to Approved, recorded as you (as a drag
+  would be). The dialog stays open and keeps unsaved edits; if the card was
+  moved in the meantime, it says so and doesn't move it.
 - **Worktree cleanup for finished cards.** After the kanban-sync releases a
   card's slot and the card reaches Done, Blocked or Cancelled, it cleans up the
   card's worktree once. It runs `se worktree delete` (never `--force`) when
