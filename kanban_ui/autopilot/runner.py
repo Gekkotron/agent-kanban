@@ -2,6 +2,10 @@
 
 Both functions are blocking (they shell out), so they run in worker threads. While the
 switch (``autopilot_enabled`` setting) is off, neither is ever called.
+
+On the same one-minute cadence, the auto-review sweep reads the GitHub CI of Testing
+cards in Auto-merge projects (``kanban_ui.review.sweep_github_ci``). It runs whatever the
+switch says: Auto-merge is a project's own opt-in, and the sweep honours Pause itself.
 """
 from __future__ import annotations
 
@@ -9,12 +13,13 @@ import asyncio
 import logging
 import time
 from datetime import UTC, datetime
-from typing import Callable
+from typing import Any, Awaitable, Callable
 
 from kanban_ui import live
 from kanban_ui.automation import rules as rules_mod
 from kanban_ui.autopilot.sync import run_sync
 from kanban_ui.autopilot.tick import last_main, run_tick
+from kanban_ui.review import sweep_github_ci
 
 log = logging.getLogger("kanban.autopilot")
 
@@ -34,10 +39,12 @@ def _blank() -> dict:
 class AutopilotRunner:
     def __init__(self, store, *, tick_fn: Callable[..., str] = run_tick,
                  sync_fn: Callable[[], str] = run_sync,
+                 review_fn: Callable[[Any], Awaitable[Any]] = sweep_github_ci,
                  tick_every: float = 3600.0, sync_every: float = 60.0) -> None:
         self._store = store
         self._tick_fn = tick_fn
         self._sync_fn = sync_fn
+        self._review_fn = review_fn
         self._tick_every = tick_every
         self._sync_every = sync_every
         self._stopped = False
@@ -73,7 +80,8 @@ class AutopilotRunner:
 
     async def run(self) -> None:
         await asyncio.gather(self._loop("tick", self._tick_every),
-                             self._loop("sync", self._sync_every))
+                             self._loop("sync", self._sync_every),
+                             self._review_loop())
 
     # ----------------------------------------------------------------- internal
 
@@ -105,6 +113,19 @@ class AutopilotRunner:
                     await asyncio.wait_for(self._wake_or_stop(), poll)
                 else:
                     await asyncio.wait_for(self._stop_evt.wait(), poll)
+            except asyncio.TimeoutError:
+                pass
+
+    async def _review_loop(self) -> None:
+        """The auto-review sweep, every sync period, switch on or off. It runs on the
+        event loop (it starts review jobs) and moves its ``gh`` calls to a thread."""
+        while not self._stopped:
+            try:
+                await self._review_fn(self._store)
+            except Exception as e:  # noqa: BLE001 - the loop must never die
+                log.warning("autopilot review sweep: %s", e)
+            try:
+                await asyncio.wait_for(self._stop_evt.wait(), self._sync_every)
             except asyncio.TimeoutError:
                 pass
 

@@ -6,6 +6,7 @@ The job is submitted through the same CommandRunner as rules.json commands
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import sys
@@ -86,8 +87,14 @@ def submit_review(store: Store, task: Any, mode: Literal["button", "auto"]) -> s
     return rules_mod._submit_command(store, task.id, rule["action"], ctx, rule)
 
 
-def maybe_auto_review(store: Store, task_id: str) -> str | None:
+def maybe_auto_review(
+    store: Store, task_id: str, *, github_ci: tuple[str, str] | None = None,
+) -> str | None:
     """Submit an ``auto`` review when the project opted in and CI is green.
+
+    CI is green when the worker's reported status says so, or when
+    ``github_ci`` (``(pr_url, state)`` read from GitHub by
+    :func:`sweep_github_ci`) says ``success`` for the card's current PR.
 
     Fires at most once per stay in Testing (anchored on ``moved_at``). Must run
     on the event loop (it starts the job). Never raises. ``moved_at`` has
@@ -103,8 +110,13 @@ def maybe_auto_review(store: Store, task_id: str) -> str | None:
             return None
         if rules_mod._status.get("paused"):
             return None
+        url = pr_url_for(store, task)
+        if not url:
+            return None
         status = store.get_agent_status(task.id)
-        if status is None or status.ci != "success" or not pr_url_for(store, task):
+        worker_green = status is not None and status.ci == "success"
+        github_green = github_ci == (url, "success")
+        if not (worker_green or github_green):
             return None
         if review_refusal(store, task) is not None:
             return None
@@ -116,3 +128,101 @@ def maybe_auto_review(store: Store, task_id: str) -> str | None:
     except Exception:  # noqa: BLE001 — a trigger must never break its caller
         log.exception("auto review failed for %s", task_id)
         return None
+
+
+# ---- auto review from GitHub's CI ------------------------------------------
+#
+# Cards finished by an interactive session never report a worker status, so
+# the board reads their PR's CI from GitHub itself: every minute (the
+# autopilot runner's sync cadence) and when a ``pr`` link is added.
+
+
+def _github_client() -> Any:
+    """A gh client for the review user. Tests replace this hook."""
+    from kanban_ui.review.adapters import Gh
+
+    return Gh()
+
+
+def github_ci_states(urls: list[str]) -> dict[str, str]:
+    """GitHub's CI state of each PR, fail closed: an error reads as ``none``.
+
+    Blocking (runs ``gh``): call it from a worker thread.
+    """
+    from kanban_ui.review import core
+
+    states = {u: "none" for u in urls}
+    if not urls:
+        return states
+    try:
+        gh = _github_client()
+    except Exception as e:  # noqa: BLE001 — no gh, no token: nothing is green
+        log.warning("auto review: no gh client: %s", e)
+        return states
+    for url in urls:
+        try:
+            states[url] = core.ci_state(gh.checks(url))
+        except Exception as e:  # noqa: BLE001
+            log.warning("auto review: gh pr checks %s failed: %s", url, e)
+    return states
+
+
+def github_candidates(store: Store, only: str | None = None) -> list[tuple[str, str]]:
+    """``(task_id, pr_url)`` of the cards whose CI must be read from GitHub.
+
+    Testing cards in Auto-merge projects with a PR, whose worker status does
+    not already say CI is green (that path triggers on its own), that were not
+    auto-reviewed during this stay in Testing and have no review queued or
+    running. Must run on the event loop.
+    """
+    if rules_mod._status.get("paused"):
+        return []
+    out = []
+    for project in store.list_projects():
+        if not project.auto_merge:
+            continue
+        for task in store.list_tasks(status="testing", project_id=project.id):
+            if only is not None and task.id != only:
+                continue
+            status = store.get_agent_status(task.id)
+            if status is not None and status.ci == "success":
+                continue
+            if review_refusal(store, task) is not None:
+                continue
+            if store.rule_last_fired(AUTO_KEY, task.id, task.moved_at):
+                continue
+            out.append((task.id, pr_url_for(store, task)))
+    return out
+
+
+async def sweep_github_ci(store: Store, only: str | None = None) -> list[str]:
+    """Start an auto review for each candidate card whose PR is green on GitHub.
+
+    ``only`` limits the sweep to one card. Returns the ids of the cards a
+    review was started (or queued) for. Must run on the event loop; ``gh``
+    runs in a worker thread. Never raises.
+    """
+    try:
+        cands = github_candidates(store, only)
+        if not cands:
+            return []
+        states = await asyncio.to_thread(github_ci_states, sorted({u for _, u in cands}))
+        started = []
+        for task_id, url in cands:
+            if maybe_auto_review(store, task_id, github_ci=(url, states.get(url, "none"))):
+                started.append(task_id)
+        return started
+    except Exception:  # noqa: BLE001 — a trigger must never break its caller
+        log.exception("auto review sweep failed")
+        return []
+
+
+_checks: set[asyncio.Task] = set()
+
+
+def check_github_soon(store: Store, task_id: str) -> None:
+    """Read one card's PR CI from GitHub in the background. Must run on the event loop."""
+    t = asyncio.get_running_loop().create_task(
+        sweep_github_ci(store, task_id), name=f"auto-review-ci-{task_id}")
+    _checks.add(t)
+    t.add_done_callback(_checks.discard)

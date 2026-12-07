@@ -46,3 +46,18 @@ def wait_until(pred, timeout: float = 5.0, step: float = 0.02) -> bool:
             return True
         time.sleep(step)
     return pred()
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _no_real_github_ci():
+    """The board's minute sweep asks GitHub for the CI of Testing cards in
+    Auto-merge projects. Tests never reach GitHub: the client cannot be made,
+    so CI reads as "none" (fail closed) unless a test installs its own fake."""
+    from kanban_ui import review
+
+    def no_github():
+        raise RuntimeError("no GitHub in tests")
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(review, "_github_client", no_github)
+        yield

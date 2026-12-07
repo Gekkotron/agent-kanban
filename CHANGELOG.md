@@ -4,6 +4,14 @@
 
 ### Changed
 
+- **Auto-merge reads CI from GitHub.** A Testing card in an Auto-merge
+  project no longer needs a worker to report its CI. When it has a `pr` link
+  but no green worker status, the board checks the PR's CI on GitHub every
+  minute and starts the automatic review once it is green. Red, pending, no
+  checks or a failed lookup start nothing. Adding a `pr` link to a Testing card
+  checks at once. A card is still auto-reviewed at most once per stay in
+  Testing. The generated CLAUDE.md/AGENTS.md block now tells agents to
+  `kanban_link(task_id, "pr", url)` when they move a card to Testing.
 - **Card priority colours.** Priority has its own colours, apart from the
   theme accent, so it reads the same in Standard, Cyberpunk and Horizon.
   Each level is marked by more than colour, with the sidebar's project

@@ -193,10 +193,13 @@ When you take a task from the kanban:
 2. **As you work** — `kanban_comment(task_id, ...)` with the plan,
    blockers, decisions. These land in the task history and show up in
    the UI.
-3. **When implementation is complete** — `kanban_move(task_id, "testing",
-   comment="what was done and how it was verified")`. **Never move a task
-   to `done` yourself** — `done` is the human's call after review (the
-   MCP server refuses it by default).
+3. **When implementation is complete** — if the work has a PR, attach it
+   first: `kanban_link(task_id, "pr", "<PR URL>")`. Then
+   `kanban_move(task_id, "testing", comment="what was done and how it was
+   verified")`. A PR URL written only in a comment is invisible to the
+   board: the review runner, the Review button and worktree cleanup read
+   the `pr` link. **Never move a task to `done` yourself** — `done` is the
+   human's call after review (the MCP server refuses it by default).
 4. If you get stuck — `kanban_move(task_id, "blocked", comment="what
    exactly blocks")`.
 5. New work you discover — `kanban_create(title, description,

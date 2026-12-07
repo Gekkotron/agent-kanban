@@ -213,3 +213,39 @@ async def test_open_and_send_failures_set_last_error(store):
     r2 = make(store, Fakes(tick_result="send failed: boom"))
     await run_for(r2, 0.2)
     assert r2.status()["tick"]["last_error"] == "send failed: boom"
+
+
+class Sweeps:
+    def __init__(self, error=None):
+        self.calls = 0
+        self.error = error
+
+    async def __call__(self, store):
+        self.calls += 1
+        if self.error:
+            raise self.error
+        return []
+
+
+@pytest.mark.asyncio
+async def test_review_sweep_runs_every_sync_period_even_when_autopilot_off(store):
+    """Auto-merge is its own opt-in: the GitHub CI sweep does not wait for the switch."""
+    f, sweeps = Fakes(), Sweeps()
+    r = make(store, f, review_fn=sweeps)
+    await run_for(r, 0.3)
+    assert f.syncs == 0 and sweeps.calls >= 2
+
+
+@pytest.mark.asyncio
+async def test_review_sweep_failure_does_not_stop_the_loop(store):
+    sweeps = Sweeps(error=RuntimeError("boom"))
+    r = make(store, Fakes(), review_fn=sweeps)
+    await run_for(r, 0.3)
+    assert sweeps.calls >= 2
+
+
+@pytest.mark.asyncio
+async def test_review_sweep_defaults_to_the_github_ci_sweep(store):
+    from kanban_ui import review
+
+    assert AutopilotRunner(store)._review_fn is review.sweep_github_ci
