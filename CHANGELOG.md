@@ -4,6 +4,15 @@
 
 ### Added
 
+- **Worktree cleanup for finished cards.** After the kanban-sync releases a
+  card's slot and the card reaches Done, Blocked or Cancelled, it cleans up the
+  card's worktree once. It runs `se worktree delete` (never `--force`) when
+  the card is Done, its PR is merged and the checkout has no uncommitted or
+  unpushed work. Otherwise it runs `se worktree close`, which ends the session
+  and keeps the files. It records `worktree_cleanup: deleted | closed | failed
+  | gone` in the slot entry, comments the result on the card, and never
+  touches a primary worktree or one outside the card's project. A failure
+  never holds up the slot release.
 - **Running workers in the sidebar.** Each project row shows a small
   "● N" pill with how many workers are running for it (the same workers the
   Agents panel lists); with the sidebar collapsed, the count sits on the
