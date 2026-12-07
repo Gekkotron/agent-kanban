@@ -62,6 +62,12 @@
 
 ### Fixed
 
+- **`make update` waits up to 60 s for the board.** It gave up after 10 s,
+  so a board that took 20 s to load was reported as failed although the
+  restart worked, with a "Failed to connect" line for every try. It now
+  prints one "Waiting for the board…" line with a dot every 2 s, and the wait
+  is set by `KANBAN_UPDATE_WAIT` (seconds). When the wait runs out it still
+  exits 1 and points to the log.
 - **A click outside a dialog no longer closes it.** The task detail, New
   task, project and Settings dialogs closed on any click on the dimmed
   background, which threw away unsaved edits. They now close only with ×,

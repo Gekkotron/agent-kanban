@@ -148,6 +148,7 @@ Real-world flows: [`docs/USECASES.md`](docs/USECASES.md) — 11 use cases (solo 
 | `KANBAN_PROJECT_ID` | (empty) | MCP server: this agent's project (default for `kanban_create`, scope of list/search/board) |
 | `KANBAN_MCP_HUMAN_ONLY` | `done` | MCP server: statuses agents may not move/create cards into |
 | `KANBAN_URL` | `http://localhost:7777` | MCP server: base URL for card links in tool answers |
+| `KANBAN_UPDATE_WAIT` | `60` | `make update`: how long to wait for the restarted board to answer before reporting a failure (sec) |
 
 ## Project layout
 

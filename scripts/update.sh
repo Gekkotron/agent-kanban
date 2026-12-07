@@ -7,7 +7,9 @@
 # Steps: refuse if tracked files have uncommitted changes, fetch origin,
 # switch to the branch, fast-forward it to origin/<branch>, reinstall
 # dependencies if requirements.txt changed, then restart the launchd service
-# (com.agent-kanban.app) when it is installed, and wait for the UI to answer.
+# (com.agent-kanban.app) when it is installed, and wait for the UI to answer:
+# up to KANBAN_UPDATE_WAIT seconds (default 60), since a board with a large
+# database can take 20 s or more to start.
 # No upstream tracking is needed: the branch is always pulled from origin.
 #
 # The whole body sits in main() so bash has read all of it before the
@@ -15,9 +17,51 @@
 
 set -euo pipefail
 
+# Print how long to wait for the board after a restart, in seconds:
+# KANBAN_UPDATE_WAIT, or 60. Fails on anything but a positive whole number.
+update_wait_seconds() {
+    local wait="${KANBAN_UPDATE_WAIT:-60}"
+    if ! [[ "${wait}" =~ ^[1-9][0-9]*$ ]]; then
+        echo "ERROR: KANBAN_UPDATE_WAIT must be a whole number of seconds above 0, not '${wait}'." >&2
+        return 1
+    fi
+    echo "${wait}"
+}
+
+# Poll the board's API until it answers or <wait> seconds have passed.
+#   wait_for_board <port> <wait>
+# Prints one "Waiting…" line with a dot every 2 s, then the outcome.
+# Returns 0 when the board answered, 1 when the wait ran out.
+wait_for_board() {
+    local port="$1" wait="$2" url deadline tries=0
+    url="http://127.0.0.1:${port}/api/projects"
+    deadline=$((SECONDS + wait))
+    printf 'Waiting for the board on port %s (up to %s s)…' "${port}" "${wait}"
+    while true; do
+        if curl -sf --max-time 2 -o /dev/null "${url}"; then
+            printf '\n'
+            echo "Board is up: http://localhost:${port}/"
+            return 0
+        fi
+        if ((SECONDS >= deadline)); then
+            break
+        fi
+        tries=$((tries + 1))
+        if ((tries % 4 == 0)); then
+            printf '.'
+        fi
+        sleep 0.5
+    done
+    printf '\n'
+    echo "ERROR: the board did not answer on port ${port} within ${wait} s."
+    echo "  Logs: ${HOME}/Library/Logs/agent-kanban/stderr.log"
+    return 1
+}
+
 main() {
     local branch="${1:-main}"
-    local repo label port before after
+    local repo label port wait before after
+    wait="$(update_wait_seconds)"
     repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
     label="com.agent-kanban.app"
     port="${KANBAN_PORT:-7777}"
@@ -70,15 +114,9 @@ main() {
     if launchctl list "${label}" >/dev/null 2>&1; then
         echo "Restarting ${label}…"
         launchctl kickstart -k "gui/$(id -u)/${label}"
-        for _ in $(seq 1 20); do
-            if curl -fsS -o /dev/null "http://127.0.0.1:${port}/api/projects"; then
-                echo "Board is up: http://localhost:${port}/"
-                return 0
-            fi
-            sleep 0.5
-        done
-        echo "ERROR: the board did not answer on port ${port} within 10 s."
-        echo "  Logs: ${HOME}/Library/Logs/agent-kanban/stderr.log"
+        if wait_for_board "${port}" "${wait}"; then
+            return 0
+        fi
         exit 1
     fi
 
@@ -87,4 +125,10 @@ main() {
     echo "  To run it as a service instead: bash scripts/install_launchd.sh install"
 }
 
-main "$@"
+# Run main only when executed, not when sourced (the tests source this file
+# to load its functions). The exit keeps bash from reading past this point
+# after the checkout has swapped the file.
+if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
+    main "$@"
+    exit 0
+fi
