@@ -219,11 +219,12 @@ def test_api_stats(client, tmp_path):
     name = f"Stats {pid}"
     main._store.create_project(pid, name)
     t = main._store.create_task("card", project_id=pid)
+    working = main._store.create_task("in progress", project_id=pid)
     other = main._store.create_task("elsewhere", project_id="default")
     main._store.move_task(t.id, "done", actor="user")
     now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     (tmp_path / "kanban_data" / (slots.slugify(name) + slots.SUFFIX)).write_text(json.dumps({
-        t.id: {"started": now, "state": "running"},
+        working.id: {"started": now, "state": "running"},
         other.id: {"started": now, "state": "running"},   # card of another project: skipped
         "T-99999": {"started": now, "state": "running"},  # unknown card: skipped
     }))
@@ -245,3 +246,20 @@ def test_api_stats_unknown_project_and_tz(client):
     r = client.get("/api/stats", params={"tz": "Not/AZone"})
     assert r.status_code == 200
     assert r.json()["tz"] == "UTC"
+
+
+def test_running_slot_on_a_finished_card_is_not_counted_up_to_now():
+    """The sync releases such a slot within a minute; until then its hours must not run on."""
+    r = rows(moves=[("T-1", "a", "2026-12-07T09:00:00+00:00", "testing"),
+                    ("T-2", "a", "2026-12-07T09:00:00+00:00", "testing"),
+                    ("T-3", "a", "2026-12-07T09:00:00+00:00", "done")],
+             pr_cards={"T-1"})
+    slots = [
+        ("a", "T-1", {"started": "2026-12-07T08:00:00Z", "state": "running"}),  # testing + PR: over
+        ("a", "T-2", {"started": "2026-12-07T08:00:00Z", "state": "running"}),  # testing, no PR: still on
+        ("a", "T-3", {"started": "2026-12-07T08:00:00Z", "state": "running"}),  # done: over
+    ]
+    body = run(r, slots)
+    assert body["running"] == 1
+    assert val(body, "today", "agent_hours") == 1.0 + 4.0 + 1.0
+    assert exact(body, "today", "agent_hours") is False

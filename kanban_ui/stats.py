@@ -39,6 +39,16 @@ _NOTES = {
 }
 # a released worker without `ended` stopped at the card's next move into one of these
 _FINISH = {"testing", "uat", "done", "blocked", "cancelled"}
+# columns where a still-"running" slot is over (kanban_ui.autopilot.slots.finished_state;
+# testing only with a PR link): the sync releases it within a minute
+_OVER = {"uat", "done", "blocked", "cancelled"}
+
+
+def _card_finished(tid: str, moves: dict, prs: set) -> bool:
+    if not moves.get(tid):
+        return False
+    status = moves[tid][-1][1]
+    return status in _OVER or (status == "testing" and tid in prs)
 
 
 def _ts(value: Any) -> datetime | None:
@@ -97,7 +107,7 @@ def _facts(rows: dict, slots: list, pids: set | None, now: datetime) -> _Facts:
         if start is None or not keep(pid):
             continue
         workers[i] = [(start, True)]
-        if entry.get("state") == "running":
+        if entry.get("state") == "running" and not _card_finished(tid, moves, prs):
             f.running += 1
             f.intervals.append((start, max(start, now), True))
             continue

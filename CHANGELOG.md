@@ -4,6 +4,15 @@
 
 ### Added
 
+- **Statistics.** A 📊 button in the top bar opens a Statistics dialog: cards
+  finished, workers started, agent hours, PRs opened and PRs merged for Today,
+  the last 7 and 30 days and All time, across every project or one. Each number
+  says whether it is exact or an estimate (`~`, with the reason on hover); a
+  bar chart shows the selected number per day over the last 30 days, and a
+  per-project table filters on click. It reads only the board and the slot
+  files (`GET /api/stats?project=&tz=`), never `gh` or `se`. Worker slots now
+  record `ended` when they are released, so agent hours are exact from now on.
+
 - **Approve from the card dialog.** A Backlog card's dialog shows an
   "Approve" button that moves it to Approved, recorded as you (as a drag
   would be). The dialog stays open and keeps unsaved edits; if the card was
