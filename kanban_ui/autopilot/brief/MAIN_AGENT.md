@@ -54,6 +54,8 @@ Count them, never message their workers, and release them only through step 2 be
 1. Run `kanban projects`. Report each project with a `problem` to the human once (not every tick), then skip it.
 2. Reconcile every `running` entry in every state file against its card's board status: `testing` with a PR link → `release done`;
    `blocked` → `release blocked`; `uat`, `done`, `cancelled` → `release done`; back in `approved` or `backlog` → `release cancelled`.
+   The autopilot sync does the same every minute for finished cards (all but `approved`/`backlog`), marking
+   the entry `released_by: kanban-sync`, so most entries are already released when you get here.
 3. Pick cards from every project's Approved column, most urgent first across all projects (priority critical > high > normal > low,
    then oldest `moved_at`). For each:
    1. `kanban claim <slug> <card>`. Exit 3: skip to the next project's cards (or stop when the total cap is reached).

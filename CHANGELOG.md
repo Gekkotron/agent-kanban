@@ -32,6 +32,14 @@
 
 ### Fixed
 
+- **Finished workers free their slots without kanban-main.** The 60 s
+  autopilot sync now releases a running slot whose card is in testing with a
+  PR link, blocked, uat, done or cancelled (the main agent's tick step 2), so
+  a missed "finished" message no longer keeps a project at its cap. The hourly
+  tick also wakes `kanban-main` when super.engineering reports its turn idle
+  (`phase: idle`) even though its `state` stays `working` while it waits on
+  agents it launched, and `/api/agents` no longer lists a worker on a done,
+  uat or cancelled card as running.
 - **Review & merge works on squash-only repositories.** The review read no
   repository settings and always merged with a merge commit, so GitHub
   refused every merge on a repo that allows only squash ("Merge commits are

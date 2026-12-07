@@ -80,7 +80,7 @@ Logs: `~/Library/Logs/agent-kanban/{stdout,stderr}.log`.
 
 ## Autopilot
 
-The board can run the kanban autopilot itself: an hourly tick that wakes the `kanban-main` agent, and a 60 s sync of worker status to the cards. It is **off by default**. Turn it on with **Run the autopilot** in the ⚙ Settings dialog, which also shows the last tick and sync and has a **Tick now** button. It needs super.engineering (`se`) and `gh` on the machine running the board.
+The board can run the kanban autopilot itself: an hourly tick that wakes the `kanban-main` agent, and a 60 s sync of worker status to the cards that also frees the slot of a worker whose card is finished. It is **off by default**. Turn it on with **Run the autopilot** in the ⚙ Settings dialog, which also shows the last tick and sync and has a **Tick now** button. It needs super.engineering (`se`) and `gh` on the machine running the board.
 
 The slot tool lives in `scripts/kanban` (`scripts/kanban --help`). Logs go to the board's log (`kanban.autopilot`), i.e. `~/Library/Logs/agent-kanban/` under launchd.
 

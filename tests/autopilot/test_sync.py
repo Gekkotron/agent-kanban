@@ -501,6 +501,19 @@ class ProbeTests(unittest.TestCase):
             self.run_probe(side_effect=kanban_sync.subprocess.TimeoutExpired("se", 20))
 
 
+class _both:
+    def __init__(self, *patches):
+        self.patches = patches
+
+    def __enter__(self):
+        for p in self.patches:
+            p.__enter__()
+
+    def __exit__(self, *exc):
+        for p in reversed(self.patches):
+            p.__exit__(*exc)
+
+
 class RunSyncErrors(unittest.TestCase):
     def _patch(self, probe_exc=None, once_exc=None):
         from unittest import mock
@@ -517,9 +530,11 @@ class RunSyncErrors(unittest.TestCase):
                 raise once_exc
             return 2
 
-        return mock.patch.multiple(
-            S, Se=FakeSe, Gh=lambda: None, Board=lambda b: None, run_once=once,
+        from kanban_ui.autopilot import slots
+        stack = mock.patch.multiple(
+            S, Se=FakeSe, Gh=lambda: None, Board=lambda b: FakeBoard(), run_once=once,
             config=mock.MagicMock(), urllib=mock.MagicMock())
+        return _both(stack, mock.patch.object(slots, "release_finished", lambda task, state_dir: []))
 
     def test_probe_failure_is_not_reachable(self):
         from kanban_ui.autopilot.sync import run_sync
@@ -535,3 +550,88 @@ class RunSyncErrors(unittest.TestCase):
         from kanban_ui.autopilot.sync import run_sync
         with self._patch():
             self.assertEqual(run_sync(), "synced 2 card(s)")
+
+
+# ---- slot reconciliation (MAIN_AGENT.md step 2, done by the sync) ----
+from kanban_ui.autopilot import slots as kanban_slots
+
+PR = [{"type": "pr", "value": "https://github.com/o/r/pull/9"}]
+
+
+class ReconcileTests(RunnerBase):
+    def state(self, slug="p"):
+        with open(os.path.join(self.dir, slug + "-main-agent-state.json")) as f:
+            return json.load(f)
+
+    def test_finished_cards_release_their_slots(self):
+        self.write_state({
+            "T-1": dict(ENTRY, state="running"),           # testing with PR -> done
+            "T-2": {"label": "T-2", "state": "running"},   # blocked -> blocked (no worktree needed)
+            "T-3": dict(ENTRY, state="running"),           # uat -> done
+            "T-4": dict(ENTRY, state="running"),           # done -> done
+            "T-5": dict(ENTRY, state="running"),           # cancelled -> done
+        })
+        self.write_state({"T-9": dict(ENTRY, state="running")}, slug="q")  # merged: done -> done
+        board = FakeBoard({
+            "T-1": {"status": "testing", "links": PR},
+            "T-2": {"status": "blocked", "links": []},
+            "T-3": {"status": "uat", "links": []},
+            "T-4": {"status": "done", "links": []},
+            "T-5": {"status": "cancelled", "links": []},
+            "T-9": {"status": "done", "links": PR},
+        })
+        got = kanban_slots.release_finished(board.task, self.dir)
+        self.assertEqual(sorted(got), [("p", "T-1", "done"), ("p", "T-2", "blocked"), ("p", "T-3", "done"),
+                                       ("p", "T-4", "done"), ("p", "T-5", "done"), ("q", "T-9", "done")])
+        st = self.state()
+        self.assertEqual({k: v["state"] for k, v in st.items()},
+                         {"T-1": "done", "T-2": "blocked", "T-3": "done", "T-4": "done", "T-5": "done"})
+        self.assertEqual(st["T-1"]["released_by"], "kanban-sync")
+        self.assertEqual(st["T-1"]["worktree"], ENTRY["worktree"])  # the rest of the entry is kept
+        self.assertEqual(self.state("q")["T-9"]["state"], "done")
+        self.assertEqual(kanban_slots.release_finished(board.task, self.dir), [])  # idempotent
+
+    def test_unfinished_cards_keep_their_slots(self):
+        entries = {
+            "T-1": dict(ENTRY, state="running"),  # testing without a PR link: worker still on it
+            "T-2": dict(ENTRY, state="running"),  # in_progress
+            "T-3": dict(ENTRY, state="running"),  # analyst
+            "T-4": dict(ENTRY, state="running"),  # approved: kanban-main claims before it moves the card
+            "T-5": dict(ENTRY, state="running"),  # board error: keep the slot
+            "T-6": dict(ENTRY, state="done"),     # already released
+        }
+        self.write_state(entries)
+        board = FakeBoard({
+            "T-1": {"status": "testing", "links": [{"type": "doc", "value": "x"}]},
+            "T-2": {"status": "in_progress", "links": []},
+            "T-3": {"status": "analyst", "links": []},
+            "T-4": {"status": "approved", "links": []},
+            "T-6": {"status": "done", "links": []},
+        }, fail=["T-5"])
+        self.assertEqual(kanban_slots.release_finished(board.task, self.dir), [])
+        self.assertEqual(self.state(), entries)
+
+    def test_release_rechecks_under_the_lock(self):
+        # kanban-main released (or dropped) the entry while the sync was reading the board
+        self.write_state({"T-1": dict(ENTRY, state="running"), "T-2": dict(ENTRY, state="running")})
+
+        def task(cid):
+            if cid == "T-2":
+                self.write_state({"T-1": dict(ENTRY, state="blocked")})
+            return {"status": "done", "links": []}
+
+        self.assertEqual(kanban_slots.release_finished(task, self.dir), [])
+        self.assertEqual(self.state(), {"T-1": dict(ENTRY, state="blocked")})
+
+    def test_run_sync_reports_released_slots(self):
+        import kanban_ui.autopilot.sync as S
+        class ProbeSe:
+            def probe(self, root):
+                return True
+
+        with mock.patch.multiple(
+                S, Se=ProbeSe, Gh=lambda: None, Board=lambda b: FakeBoard(), run_once=lambda *a, **k: 1,
+                config=mock.MagicMock(), urllib=mock.MagicMock()), \
+                mock.patch.object(kanban_slots, "release_finished",
+                                  lambda task, state_dir: [("p", "T-1", "done"), ("q", "T-2", "blocked")]):
+            self.assertEqual(S.run_sync(), "synced 1 card(s); released T-1 (done), T-2 (blocked)")

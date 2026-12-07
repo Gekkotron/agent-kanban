@@ -460,8 +460,14 @@ def run_sync() -> str:
         state_dir.mkdir(parents=True, exist_ok=True)
         cfg = {"state_dir": str(state_dir)}
         memo_path = str(state_dir / "sync-state.json")
-        n = run_once(cfg, Board(base), Se(), Gh(), memo_path, now, notify=_notify)
-        return f"synced {n} card(s)"
+        board = Board(base)
+        n = run_once(cfg, board, Se(), Gh(), memo_path, now, notify=_notify)
+        from kanban_ui.autopilot import slots  # slots imports this module
+        released = slots.release_finished(board.task, str(state_dir))
+        msg = f"synced {n} card(s)"
+        if released:
+            msg += "; released " + ", ".join(f"{cid} ({state})" for _, cid, state in released)
+        return msg
     except Exception as e:  # noqa: BLE001
         return f"error: {type(e).__name__}: {e}"
 

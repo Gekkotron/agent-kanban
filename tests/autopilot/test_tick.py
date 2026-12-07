@@ -5,14 +5,14 @@ from kanban_ui.autopilot import config, tick
 
 
 class FakeSe:
-    def __init__(self, state=None, error=None, send_error=None):
-        self.state, self.error, self.send_error = state, error, send_error
+    def __init__(self, state=None, error=None, send_error=None, phase=None):
+        self.state, self.error, self.send_error, self.phase = state, error, send_error, phase
         self.opened, self.sent = [], []
 
     def agent_state(self, worktree, label):
         if self.error:
             raise RuntimeError(self.error)
-        return self.state
+        return None if self.state is None else (self.state, self.phase)
 
     def open_tab(self, worktree, label, prompt):
         self.opened.append((worktree, label, prompt))
@@ -74,6 +74,23 @@ def test_tick_skips_busy_agent():
     assert not se.sent and not se.opened
 
 
+def test_tick_sends_when_working_but_phase_idle():
+    # se keeps state "working" while kanban-main thinks launched agents still run; phase says it is idle
+    se = FakeSe(state="working", phase="idle")
+    r, _ = go(se, summ(approved=1, running=2, free=2))
+    assert r == "tick sent (approved=1 running=2 free=2)"
+    assert len(se.sent) == 1
+    assert tick.last_main()["state"] == "idle"
+
+
+def test_tick_skips_working_and_running():
+    se = FakeSe(state="working", phase="running")
+    r, _ = go(se, summ(approved=1))
+    assert r == "skip: kanban-main is working (running)"
+    assert not se.sent and not se.opened
+    assert tick.last_main()["state"] == "working"
+
+
 def test_tick_se_unreachable():
     r, _ = go(FakeSe(error="down"), summ(approved=1))
     assert r == "skip: super.engineering not reachable (down)"
@@ -95,7 +112,7 @@ def test_real_se_command_lines(monkeypatch):
     monkeypatch.setenv("KANBAN_SE_BIN", "/x/bin/se")
     calls = []
     agents = {"response": {"agents": [{"label": "other", "state": "idle"},
-                                      {"label": "kanban-main", "state": ""}]}}
+                                      {"label": "kanban-main", "state": "", "phase": "idle"}]}}
 
     def fake_run(argv, **kw):
         calls.append((argv, kw))
@@ -103,7 +120,7 @@ def test_real_se_command_lines(monkeypatch):
 
     monkeypatch.setattr(subprocess, "run", fake_run)
     se = tick.TickSe()
-    assert se.agent_state("/r", "kanban-main") == "unknown"
+    assert se.agent_state("/r", "kanban-main") == ("unknown", "idle")
     assert se.agent_state("/r", "missing") is None
     se.open_tab("/r", "kanban-main", "hello")
     se.send("/r", "kanban-main", "tock")
@@ -116,6 +133,13 @@ def test_real_se_command_lines(monkeypatch):
     for _, kw in calls:
         assert kw["env"]["PATH"] == config.subprocess_env()["PATH"]
         assert kw["timeout"]
+
+
+def test_agent_state_without_phase(monkeypatch):
+    agents = {"response": {"agents": [{"label": "kanban-main", "state": "working"}]}}
+    monkeypatch.setattr(subprocess, "run", lambda argv, **kw: subprocess.CompletedProcess(
+        argv, 0, stdout=json.dumps(agents), stderr=""))
+    assert tick.TickSe().agent_state("/r", "kanban-main") == ("working", None)
 
 
 def test_se_failure_raises(monkeypatch):

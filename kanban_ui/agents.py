@@ -15,6 +15,8 @@ from kanban_store.store import NEEDS_ME_STALE_SECONDS
 from kanban_ui.autopilot import config, slots
 
 _NEEDS_ME = ("question", "approval")
+# a slot on a card in these columns is over even before anyone released it
+_FINISHED = ("done", "uat", "cancelled")
 
 
 # a "/" starts a path only at the start of the text or after whitespace, a quote, ( [ or =
@@ -42,7 +44,7 @@ def _project_slots(project) -> dict[str, dict]:
 
 
 def running_slots(store, projects=None, known: dict | None = None) -> dict[str, dict]:
-    """Task id -> worker info for every running slot whose card exists in that project.
+    """Task id -> worker info for every running slot whose card exists in that project and is not finished.
 
     `known` (task id -> task) answers the card lookups without touching the store.
     """
@@ -50,7 +52,7 @@ def running_slots(store, projects=None, known: dict | None = None) -> dict[str, 
     for p in projects if projects is not None else store.list_projects():
         for tid, s in _project_slots(p).items():
             t = known.get(tid) if known is not None else store.get_task(tid, history_limit=0)
-            if t is None or t.project_id != p.id:
+            if t is None or t.project_id != p.id or t.status in _FINISHED:
                 continue
             out[tid] = {"project_id": p.id, "title": t.title, "label": s.get("label"), "branch": s.get("branch"),
                         "worktree": _worktree(s.get("worktree")), "started": s.get("started")}
