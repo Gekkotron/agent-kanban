@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import getpass
+import hashlib
 import json
 import logging
 import os
@@ -24,6 +25,17 @@ _NO_CHECKS = re.compile(r"no checks reported", re.IGNORECASE)
 _HEAD_MOVED = re.compile(r"head branch was modified|head commit", re.IGNORECASE)
 DENIED = ("Bash(git push:*)", "Bash(gh pr merge:*)", "Bash(git rebase:*)")
 _BAD_RUN = {"failure", "cancelled", "timed_out"}
+DEPS_TIMEOUT_SEC = 15 * 60
+# Lockfile → frozen install, first match wins. Installs keep the shared package caches the
+# environment already points to ($npm_config_cache, $PNPM_STORE_DIR, ...): no override here.
+_LOCKFILES = (
+    ("pnpm-lock.yaml", ["pnpm", "install", "--frozen-lockfile"]),
+    ("yarn.lock", ["yarn", "install", "--frozen-lockfile"]),
+    ("bun.lock", ["bun", "install", "--frozen-lockfile"]),
+    ("bun.lockb", ["bun", "install", "--frozen-lockfile"]),
+    ("package-lock.json", ["npm", "ci"]),
+    ("npm-shrinkwrap.json", ["npm", "ci"]),
+)
 
 
 class ClaudeUnavailable(RuntimeError):
@@ -44,6 +56,33 @@ def git_identity_env() -> dict[str, str]:
     email = os.environ.get("KANBAN_GIT_EMAIL") or "60887050+Gekkotron@users.noreply.github.com"
     return {"GIT_AUTHOR_NAME": name, "GIT_COMMITTER_NAME": name,
             "GIT_AUTHOR_EMAIL": email, "GIT_COMMITTER_EMAIL": email}
+
+
+def tool_dirs() -> list[str]:
+    """Where node, package managers and claude live when the board runs without a login shell."""
+    return [str(Path.home() / ".local/bin"), "/opt/homebrew/bin", "/usr/local/bin"]
+
+
+def install_command(wt: Path) -> list[str] | None:
+    """The frozen install for the Node lockfile at the checkout's root, or None."""
+    wt = Path(wt)
+    if not (wt / "package.json").is_file():
+        return None
+    for name, cmd in _LOCKFILES:
+        if (wt / name).is_file():
+            if name == "yarn.lock" and (wt / ".yarnrc.yml").is_file():
+                return ["yarn", "install", "--immutable"]  # Yarn 2+
+            return list(cmd)
+    return None
+
+
+def _lock_digest(wt: Path) -> str:
+    h = hashlib.sha256()
+    for name in ["package.json", *(n for n, _ in _LOCKFILES)]:
+        f = Path(wt) / name
+        if f.is_file():
+            h.update(name.encode() + b"\0" + f.read_bytes() + b"\0")
+    return h.hexdigest()
 
 
 def _run(cmd: list[str], *, cwd: str | Path | None = None, env: dict | None = None,
@@ -176,10 +215,40 @@ class Git:
     def __init__(self, run_dir: Path, env: dict | None = None):
         self.run_dir = Path(run_dir)
         self.env = env or {}
+        self._installed: dict[str, str] = {}  # checkout -> lockfile digest last installed
+
+    def _env(self) -> dict[str, str]:
+        env = {**os.environ, **self.env, **git_identity_env()}
+        # Appended, not prepended: the caller's PATH wins; these only fill in a bare one.
+        env["PATH"] = os.pathsep.join([env.get("PATH", ""), *tool_dirs()])
+        return env
 
     def _git(self, *args: str, cwd: str | Path | None = None) -> tuple[int, str]:
-        rc, out, err = _run(["git", *args], cwd=cwd, env={**os.environ, **self.env, **git_identity_env()})
+        rc, out, err = _run(["git", *args], cwd=cwd, env=self._env())
         return rc, (out + err)
+
+    def deps(self, wt: Path) -> tuple[bool, str]:
+        """Install the checkout's Node dependencies, so its hooks and checks can run.
+
+        Only when a lockfile is present, with its frozen install, and again only once a
+        commit changes the lockfile. Returns (ok, the end of the install's output)."""
+        cmd = install_command(wt)
+        if cmd is None:
+            return True, ""
+        digest = _lock_digest(wt)
+        if self._installed.get(str(wt)) == digest:
+            return True, ""
+        self._installed[str(wt)] = digest  # a failed install is not retried as is
+        label = " ".join(cmd)
+        try:
+            rc, out, err = _run(cmd, cwd=wt, env=self._env(), timeout=DEPS_TIMEOUT_SEC)
+        except FileNotFoundError:
+            return False, f"{label}: {cmd[0]} not found"
+        except subprocess.TimeoutExpired:
+            return False, f"{label}: timed out after {DEPS_TIMEOUT_SEC // 60} min"
+        if rc != 0:
+            return False, f"{label} (exit {rc}): {(out + err).strip()[-1500:]}"
+        return True, ""
 
     def _must(self, *args: str, cwd: str | Path | None = None) -> str:
         rc, out = self._git(*args, cwd=cwd)
@@ -239,8 +308,7 @@ class Claude:
     def __init__(self, gh_token_env: dict | None = None, timeout: int = CLAUDE_TIMEOUT_SEC):
         self.timeout = timeout
         env = dict(gh_token_env or os.environ)
-        extra = [str(Path.home() / ".local/bin"), "/opt/homebrew/bin", "/usr/local/bin"]
-        env["PATH"] = os.pathsep.join([*extra, env.get("PATH", "")])
+        env["PATH"] = os.pathsep.join([*tool_dirs(), env.get("PATH", "")])
         env.setdefault("USER", getpass.getuser())
         env.setdefault("LOGNAME", env["USER"])
         env.setdefault("TMPDIR", tempfile.gettempdir())
@@ -296,8 +364,9 @@ class Claude:
     def fix(self, wt: Path, findings_text: str, run_dir: Path, n: int) -> dict:
         prompt = (
             f"{findings_text}\n\n"
-            "Fix only these. Run the repo's checks that work without installing anything; "
-            "CI after the push is the real verification. Commit your changes (git commit; the "
+            "Fix only these. Run the repo's checks; its dependencies are already installed when "
+            "it has a lockfile, so install nothing else. CI after the push is the real "
+            "verification. Commit your changes (git commit; the "
             "author identity is already set) with a message ending with the line "
             "`Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`. "
             "Do not push, do not merge, do not rebase, do not post to GitHub."
