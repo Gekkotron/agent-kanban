@@ -1558,6 +1558,18 @@ components:
           - type: string
           - type: 'null'
           title: Path
+        description:
+          type: string
+          maxLength: 4000
+          title: Description
+          description: What the project is; agents read it before filing cards.
+          default: ''
+        goal:
+          type: string
+          maxLength: 2000
+          title: Goal
+          description: The main goal the project's cards should move it toward.
+          default: ''
       type: object
       required:
       - id
@@ -1602,6 +1614,20 @@ components:
             minimum: 1.0
           - type: 'null'
           title: Max Workers
+        description:
+          anyOf:
+          - type: string
+            maxLength: 4000
+            description: What the project is; agents read it before filing cards.
+          - type: 'null'
+          title: Description
+        goal:
+          anyOf:
+          - type: string
+            maxLength: 2000
+            description: The main goal the project's cards should move it toward.
+          - type: 'null'
+          title: Goal
       type: object
       title: ProjectUpdate
     SettingsUpdate:

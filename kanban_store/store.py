@@ -240,6 +240,8 @@ class Project:
     needs_me: int = 0
     auto_merge: bool = False
     max_workers: int | None = None
+    description: str = ""
+    goal: str = ""
 
     def to_public(self) -> dict[str, Any]:
         return asdict(self)
@@ -386,12 +388,25 @@ class Store:
             self._migrate_v7()
             self._migrate_v8()
             self._migrate_v9()
+            self._migrate_v10()
 
     def _schema_version(self) -> int:
         row = self._conn.execute(
             "SELECT value FROM meta WHERE key='schema_version'"
         ).fetchone()
         return int(row["value"]) if row else 1
+
+    def _migrate_v10(self) -> None:
+        """v9 → v10: projects.description + projects.goal (free text, '' = not set);
+        agents read the goal before filing cards."""
+        cols = {r[1] for r in self._conn.execute("PRAGMA table_info(projects)").fetchall()}
+        for col in ("description", "goal"):
+            if col not in cols:
+                self._conn.execute(
+                    f"ALTER TABLE projects ADD COLUMN {col} TEXT NOT NULL DEFAULT ''"
+                )
+        if self._schema_version() < 10:
+            self._conn.execute("UPDATE meta SET value='10' WHERE key='schema_version'")
 
     def _migrate_v9(self) -> None:
         """v8 → v9: task_attachments table (via schema.sql)."""
@@ -1421,6 +1436,8 @@ class Store:
         icon: str = "",
         sort_order: int | None = None,
         path: str | None = None,
+        description: str = "",
+        goal: str = "",
     ) -> Project:
         ts = _now()
         with self._lock:
@@ -1433,9 +1450,11 @@ class Store:
                     sort_order = (r["m"] + 1) if r else 0
                 self._conn.execute(
                     """INSERT INTO projects
-                       (id, name, color, icon, sort_order, archived, path, created_at)
-                       VALUES (?, ?, ?, ?, ?, 0, ?, ?)""",
-                    (project_id, name, color, icon or name[:1].upper(), sort_order, path, ts),
+                       (id, name, color, icon, sort_order, archived, path, created_at,
+                        description, goal)
+                       VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?)""",
+                    (project_id, name, color, icon or name[:1].upper(), sort_order, path, ts,
+                     description, goal),
                 )
                 self._conn.execute("COMMIT")
             except Exception:
@@ -1456,6 +1475,8 @@ class Store:
         path: str | None = None,
         auto_merge: bool | None = None,
         max_workers: int | None | object = UNSET,
+        description: str | None = None,
+        goal: str | None = None,
     ) -> Project:
         sets: list[str] = []
         params: list[Any] = []
@@ -1463,6 +1484,7 @@ class Store:
         for col, val in (
             ("name", name), ("color", color), ("icon", icon),
             ("sort_order", sort_order), ("path", path),
+            ("description", description), ("goal", goal),
         ):
             if val is not None:
                 sets.append(f"{col} = ?")
@@ -1591,6 +1613,8 @@ class Store:
             path=row["path"] if "path" in row.keys() else None,
             auto_merge=bool(row["auto_merge"]) if "auto_merge" in row.keys() else False,
             max_workers=row["max_workers"] if "max_workers" in row.keys() else None,
+            description=row["description"] if "description" in row.keys() else "",
+            goal=row["goal"] if "goal" in row.keys() else "",
         )
 
     # ------------------------------------------------------------------

@@ -200,8 +200,10 @@ When you take a task from the kanban:
 4. If you get stuck — `kanban_move(task_id, "blocked", comment="what
    exactly blocks")`.
 5. New work you discover — `kanban_create(title, description,
-   acceptance)`; it lands in this project's Backlog. Do not keep a
-   parallel task list in markdown files: the board does not read them.
+   acceptance)`; it lands in this project's Backlog. Read the project's
+   goal first (`kanban_board` returns it) and file cards that move the
+   project toward it. Do not keep a parallel task list in markdown
+   files: the board does not read them.
 6. Acting on a card you have not looked at for a while — pass
    `expected_from=<status you saw>` to `kanban_move`, so a card a human
    has meanwhile moved is not overwritten.

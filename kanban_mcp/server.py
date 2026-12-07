@@ -39,8 +39,8 @@ suggestion, not a silently dropped value.
 Tools:
 
 * ``kanban_columns``   — column descriptions (so the agent gets oriented)
-* ``kanban_projects``  — projects with task counts
-* ``kanban_board``     — compact board overview of one project
+* ``kanban_projects``  — projects with description, goal and task counts
+* ``kanban_board``     — compact board overview of one project (with its goal)
 * ``kanban_list``      — list tasks (filter by status / assignee / project)
 * ``kanban_search``    — substring search in title/description
 * ``kanban_my_active`` — the agent's tasks in analyst/in_progress/testing
@@ -196,14 +196,17 @@ def kanban_list(
 
 @mcp.tool()
 def kanban_projects() -> dict[str, Any]:
-    """List projects with task counts per column.
+    """List projects with task counts per column, description and goal.
 
-    Call this at the start of a session to learn which projects exist.
+    Call this at the start of a session to learn which projects exist and
+    what each one is for: ``goal`` is the outcome the human wants the
+    project's cards to move it toward ("" = not set).
 
     Returns:
         {"ok": true, "data": {"projects": [
             {"id": "myproj", "name": "My project", "color": "#F10D30",
-             "path": "/abs/path", "task_counts": {"backlog": 5, ...},
+             "path": "/abs/path", "description": "What it is",
+             "goal": "What it should reach", "task_counts": {"backlog": 5, ...},
              "total_tasks": 33, "archived": false}
         ]}}
     """
@@ -216,10 +219,11 @@ def kanban_projects() -> dict[str, Any]:
 
 @mcp.tool()
 def kanban_board(project_id: str | None = None, per_column: int = 5) -> dict[str, Any]:
-    """Compact overview of a project board: counts + the first tasks of each column.
+    """Compact overview of a project board: the project's description and goal,
+    counts and the first tasks of each column.
 
     Perfect for a quick "what's in progress?" answer without enumerating
-    all 100+ tasks.
+    all 100+ tasks. Read the goal here before filing new cards.
 
     Args:
         project_id: project slug (see kanban_projects); default = KANBAN_PROJECT_ID.
@@ -239,7 +243,8 @@ def kanban_board(project_id: str | None = None, per_column: int = 5) -> dict[str
     for t in tasks:
         by_status[t.status].append(_short_task(t))
     summary = {
-        "project": {"id": proj.id, "name": proj.name, "path": proj.path},
+        "project": {"id": proj.id, "name": proj.name, "path": proj.path,
+                    "description": proj.description, "goal": proj.goal},
         "total": len(tasks),
         "by_status": {
             s: {
@@ -450,6 +455,9 @@ def kanban_create(
     project_id: str | None = None,
 ) -> dict[str, Any]:
     """Create a new card. Defaults to Backlog; for immediate work pass status='in_progress'.
+
+    Read the project's goal first (kanban_board): file cards that move the
+    project toward it, and say how in the description.
 
     Args:
         title: a short single-line title.

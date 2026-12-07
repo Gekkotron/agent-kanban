@@ -7,7 +7,7 @@ Endpoints:
     GET    /api/board?project=        — tasks of a project + column meta
     GET    /api/projects              — list of projects with task_counts
     POST   /api/projects              — create a project
-    PATCH  /api/projects/{id}         — update (name/color/icon/sort_order/max_workers)
+    PATCH  /api/projects/{id}         — update (name/color/icon/sort_order/max_workers/description/goal)
     POST   /api/projects/{id}/archive — archive (toggle)
     GET    /api/tasks/{task_id}       — card with the newest history rows
     GET    /api/tasks/{task_id}/history — paginated history
@@ -43,7 +43,7 @@ from typing import Annotated, Any, AsyncIterator
 from fastapi import FastAPI, Header, HTTPException, Query, Request, WebSocket
 from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import AliasChoices, BaseModel, ConfigDict, Field, StrictBool, StrictInt
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr
 
 from kanban_store import (
     ATTACHMENT_MAX_BYTES, AttachmentTooLarge, Store, STATUSES, StatusConflict, status_meta,
@@ -290,6 +290,12 @@ class AgentStatusIn(_Strict):
     ci: str = "none"
 
 
+ProjectDescription = Annotated[StrictStr, Field(
+    max_length=4000, description="What the project is; agents read it before filing cards.")]
+ProjectGoal = Annotated[StrictStr, Field(
+    max_length=2000, description="The main goal the project's cards should move it toward.")]
+
+
 class ProjectCreate(BaseModel):
     id: str = Field(..., description="slug: lowercase, a-z 0-9 -, 2-32 chars")
     name: str
@@ -297,6 +303,8 @@ class ProjectCreate(BaseModel):
     icon: str = ""
     sort_order: int | None = None
     path: str | None = None
+    description: ProjectDescription = ""
+    goal: ProjectGoal = ""
 
 
 class ProjectUpdate(BaseModel):
@@ -307,6 +315,8 @@ class ProjectUpdate(BaseModel):
     path: str | None = None
     auto_merge: bool | None = None
     max_workers: Annotated[StrictInt, Field(ge=1, le=20)] | None = None
+    description: ProjectDescription | None = None  # "" clears
+    goal: ProjectGoal | None = None  # "" clears
 
 
 LimitInt = Annotated[StrictInt, Field(ge=1, le=20)]
@@ -490,6 +500,8 @@ def create_project(req: ProjectCreate) -> dict[str, Any]:
         icon=req.icon,
         sort_order=req.sort_order,
         path=_normalize_path(req.path),
+        description=req.description.strip(),
+        goal=req.goal.strip(),
     )
     live.publish({"type": "project", "id": req.id})
     return p.to_public()
@@ -552,6 +564,8 @@ async def update_project(project_id: str, req: ProjectUpdate) -> dict[str, Any]:
             path=_normalize_path(req.path) if req.path != "" else "",
             auto_merge=req.auto_merge,
             max_workers=req.max_workers if "max_workers" in req.model_fields_set else UNSET,
+            description=req.description.strip() if req.description is not None else None,
+            goal=req.goal.strip() if req.goal is not None else None,
         )
     except KeyError:
         raise HTTPException(404, f"project {project_id} not found")
