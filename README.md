@@ -38,6 +38,7 @@ Toggle theme with `t`, cycle profiles with `p`. Or pin a theme/profile via URL: 
 - **One event stream**: every change — UI, REST, MCP agent, script, rule — lands in the task history, and rules and webhooks react to it the same way.
 - **REST API + auto-generated OpenAPI** for opencode / Open WebUI / any LLM with function calling. Scripts sign their changes with `X-Kanban-Actor`.
 - Archive instead of delete: archived cards leave the board but keep their status. Links to single cards: `/t/T-042`.
+- **Statistics** (📊 in the top bar): cards finished, workers started, agent hours, PRs opened and merged for today, the last 7 and 30 days and all time, per project or overall; each number is marked exact or estimate.
 - **Review & merge**: a "Review & merge" button on Testing cards with a PR runs a headless Claude review, fixes blocking findings (max 2 rounds), merges as Gekkotron and moves the card to Done, or to Blocked with a reason. A per-project **Auto-merge** toggle does the same once CI is green (reported by the worker, or read from GitHub every minute for a card with a `pr` link); PRs that touch migrations, CI files, lockfiles or env/secret files are still reviewed and fixed but stop before the merge, left to the button.
 
 ## Quickstart
@@ -93,7 +94,7 @@ Cutover from the old launchd jobs, in this order:
    rm ~/Library/LaunchAgents/com.gekkotron.kanban-{main,sync}.plist
    ```
 2. Restart the board and turn **Run the autopilot** on in Settings.
-3. Close the old `kanban-main` tab, then press Enter in the new one the first tick opens in the `agent-kanban` project.
+3. Close the old `kanban-main` tab. The first tick opens a new one in the `agent-kanban` project and it starts on its own (a notification says "kanban-main started").
 4. Remove the `Kanban` project from super.engineering and delete the folder.
 
 ## AI agent integrations
@@ -148,6 +149,7 @@ Real-world flows: [`docs/USECASES.md`](docs/USECASES.md) — 11 use cases (solo 
 | `KANBAN_PROJECT_ID` | (empty) | MCP server: this agent's project (default for `kanban_create`, scope of list/search/board) |
 | `KANBAN_MCP_HUMAN_ONLY` | `done` | MCP server: statuses agents may not move/create cards into |
 | `KANBAN_URL` | `http://localhost:7777` | MCP server: base URL for card links in tool answers |
+| `KANBAN_UPDATE_WAIT` | `60` | `make update`: how long to wait for the restarted board to answer before reporting a failure (sec) |
 
 ## Project layout
 

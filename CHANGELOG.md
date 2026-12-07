@@ -23,6 +23,15 @@
 
 ### Added
 
+- **Statistics.** A 📊 button in the top bar opens a Statistics dialog: cards
+  finished, workers started, agent hours, PRs opened and PRs merged for Today,
+  the last 7 and 30 days and All time, across every project or one. Each number
+  says whether it is exact or an estimate (`~`, with the reason on hover); a
+  bar chart shows the selected number per day over the last 30 days, and a
+  per-project table filters on click. It reads only the board and the slot
+  files (`GET /api/stats?project=&tz=`), never `gh` or `se`. Worker slots now
+  record `ended` when they are released, so agent hours are exact from now on.
+
 - **Approve from the card dialog.** A Backlog card's dialog shows an
   "Approve" button that moves it to Approved, recorded as you (as a drag
   would be). The dialog stays open and keeps unsaved edits; if the card was
@@ -81,6 +90,12 @@
 
 ### Fixed
 
+- **`make update` waits up to 60 s for the board.** It gave up after 10 s,
+  so a board that took 20 s to load was reported as failed although the
+  restart worked, with a "Failed to connect" line for every try. It now
+  prints one "Waiting for the board…" line with a dot every 2 s, and the wait
+  is set by `KANBAN_UPDATE_WAIT` (seconds). When the wait runs out it still
+  exits 1 and points to the log.
 - **Review fix rounds push on repos with a pre-push hook.** The review runner's
   checkout had no dependencies, so a hook that runs tsc, lint or tests failed
   (`npx tsc` even fetched an unrelated package) and the card went to Blocked.
@@ -103,6 +118,12 @@
   card you were reading at the same place on screen, even when a card is
   added or moved above it; the board keeps its sideways scroll. A column read
   from the top stays at the top, and switching project still opens at the top.
+- **Switching project during a refresh opens the new project at the top.** A
+  refresh of the old project that answered after the switch was drawn anyway:
+  the old board flashed (or stayed, under the new project's name) and the new
+  project kept its scroll. An answer for a project you have left is now
+  dropped, and the board keeps its scroll only when it redraws the same
+  project.
 - **Finished workers free their slots without kanban-main.** The 60 s
   autopilot sync now releases a running slot whose card is in testing with a
   PR link, blocked, uat, done or cancelled (the main agent's tick step 2), so

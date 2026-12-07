@@ -37,7 +37,9 @@ import shutil
 import sys
 from contextlib import asynccontextmanager
 from dataclasses import asdict
+from datetime import datetime, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from typing import Annotated, Any, AsyncIterator
 
 from fastapi import FastAPI, Header, HTTPException, Query, Request, WebSocket
@@ -51,7 +53,7 @@ from kanban_store import (
 from kanban_store.store import DEFAULT_PROJECT_ID, LINK_TYPES, UNSET, normalize_status
 from kanban_mcp.connect import DEFAULT_ALIAS, connect as connect_mcp, detect_alias
 from kanban_mcp.policy import check_agent_may_use
-from kanban_ui import __version__, agents as agents_mod, live
+from kanban_ui import __version__, agents as agents_mod, live, stats as stats_mod
 from kanban_ui.autopilot.runner import AutopilotBusy, AutopilotOff, AutopilotRunner
 from kanban_ui.review import (
     apply_review_limit, check_github_soon, maybe_auto_review, review_refusal, submit_review,
@@ -405,6 +407,30 @@ def get_agents() -> dict[str, Any]:
         _store,
         autopilot=_autopilot.status() if _autopilot else None,
         commands=rules_status()["commands"],
+    )
+
+
+@app.get("/api/stats")
+def get_stats(
+    project: str | None = Query(None, description="project id; all projects when omitted"),
+    tz: str | None = Query(None, description="IANA time zone for 'today' and the daily chart; UTC by default"),
+) -> dict[str, Any]:
+    """Cards finished, workers started, agent hours, PRs opened and merged, per period (read-only)."""
+    try:
+        zone = ZoneInfo(tz or "UTC")
+    except (ValueError, ZoneInfoNotFoundError):
+        zone = ZoneInfo("UTC")
+    if project is not None and _store.get_project(project) is None:
+        raise HTTPException(404, f"project {project} not found")
+    projects = _store.list_projects(include_archived=True)
+    rows = _store.stats_rows()
+    return stats_mod.compute(
+        rows,
+        agents_mod.all_slot_entries(projects, rows["projects"]),
+        [(p.id, p.name) for p in projects if not p.archived],
+        now=datetime.now(timezone.utc),
+        tz=zone,
+        project_id=project,
     )
 
 

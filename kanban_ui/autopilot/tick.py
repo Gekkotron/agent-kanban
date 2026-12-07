@@ -82,8 +82,9 @@ class TickSe:
         return None
 
     def open_tab(self, worktree: str, label: str, prompt: str) -> None:
+        # no --prefill: the first message is submitted on launch, so the agent starts without a keypress
         self._run("layout", "run", "tabs", "--worktree", worktree, "--standalone", "--provider", "claude",
-                  "--label", label, "--prefill", "--prompt", prompt, "--output", "json")
+                  "--label", label, "--prompt", prompt, "--output", "json")
 
     def send(self, worktree: str, label: str, prompt: str) -> None:
         self._run("agent", "send", "--worktree", worktree, "--to", f"label:{label}",
@@ -129,14 +130,15 @@ def _decide(force, se, summary, notify) -> str:
             se.open_tab(root, config.LABEL, _read("first-message.md"))
         except Exception as e:
             return f"open failed: {e}"
-        notify(f"Press Enter in the {config.LABEL} tab to start it ({approved} approved cards).")
+        notify(f"{config.LABEL} started ({approved} approved cards).")
         return f"opened {config.LABEL} (approved={approved})"
     if state == "idle":
         try:
             se.send(root, config.LABEL, _read("tick-message.md"))
         except Exception as e:
             if "prompt_pending" in getattr(e, "codes", ()):
-                # a held prompt (e.g. the prefilled first message) waits for Enter: a human step, not an error
+                # a held prompt (a stalled paste, or a tab an older build opened with --prefill) waits for
+                # Enter: a human step, not an error
                 notify(f"Press Enter in the {config.LABEL} tab: a prompt is waiting there.")
                 return f"skip: {config.LABEL} has a prompt waiting, press Enter in its tab"
             return f"send failed: {e}"

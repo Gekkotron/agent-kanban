@@ -60,6 +60,9 @@ A new package `kanban_ui/autopilot/`:
   with paths and the `gh` user taken from config instead of constants.
 - `tick.py` — the tick script ported to Python, same decisions as the table above, as a function that
   returns what it did (`"skip: nothing to do"`, `"opened kanban-main"`, `"tick sent"`, `"skip: kanban-main is working"`, …).
+  One change from the script: it opens the tab without `--prefill`, so the first message is submitted
+  and `kanban-main` starts with no keypress. A held prompt (`prompt_pending` on send) still gets a
+  "press Enter" notification.
 - `slots.py` — the `kanban` slot tool; `python -m kanban_ui.autopilot` runs its CLI with the same
   commands, output and exit codes. A small `scripts/kanban` wrapper calls it with the repo's venv, so the
   brief can keep saying "`kanban` means `<repo>/scripts/kanban`".
@@ -125,7 +128,8 @@ the rest of the suite.
 2. Merge, restart the board, and turn **Autopilot** on in ⚙ Settings.
 3. Close the old `kanban-main` tab in the `Kanban` project. In-flight workers are not lost: their
    state files are already in `agent-kanban/kanban_data/`, and the next tick opens `kanban-main` in
-   the `agent-kanban` project, prefilled, with a notification — press Enter.
+   the `agent-kanban` project with its first message already submitted, so it starts on its own;
+   a notification says "kanban-main started".
 4. Remove the `Kanban` project from super.engineering and delete the folder when ready.
 
 ## Left to the builder
