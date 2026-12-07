@@ -35,6 +35,7 @@ Send the header `X-Kanban-Actor: claude:kanban-main` on writes.
 - `kanban queue [--json]` lists every Approved card in pick order (step 3).
 - `GET /api/board?project_id=<board_id>`: `tasks` maps each status to a list of cards (`id` like `T-012`, `title`, `priority`, `moved_at`).
 - `GET /api/tasks/T-012`: the full card (`description`, `acceptance`, history).
+- `GET /api/projects`: each project's `description` and `goal` (`""` = not set), for the worker brief.
 - `POST /api/tasks/T-012/move` with `{"to_status": "...", "comment": "...", "expected_from": "..."}`. Statuses: backlog, approved, analyst, in_progress, testing, uat, done, blocked, cancelled.
 - `POST /api/tasks/T-012/comment` with `{"text": "..."}`.
 - `POST /api/tasks/T-012/links` with `{"type": "pr", "value": "<url>"}`.
@@ -87,6 +88,7 @@ The board's autopilot sync (every 60 s) keeps card worker status and question re
 
 ```
 You are a worker on kanban card <T-012> from the <Project name> board (<board URL>, project `<board_id>`).
+Project goal: <only if the project has one: its `goal` from GET /api/projects; keep the change in line with it>
 Work only in this worktree. Do not create worktrees or start other agents. Send the header
 `X-Kanban-Actor: claude:<T-012>` on board writes (see the API list below).
 

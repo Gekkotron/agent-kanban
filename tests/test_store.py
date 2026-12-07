@@ -175,7 +175,7 @@ def test_migration_from_v4_database(tmp_path):
     try:
         t = s.get_task("T-001")
         assert t.archived_at is None and t.title == "old"
-        assert s._conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0] == "10"
+        assert s._conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0] == "11"
         s.record_rule_firing("r", "T-001", t.moved_at)
         assert s.rule_last_fired("r", "T-001", t.moved_at) is not None
     finally:
@@ -184,7 +184,7 @@ def test_migration_from_v4_database(tmp_path):
 
 def test_migration_v7_adds_auto_merge(store, tmp_path):
     assert store._conn.execute(
-        "SELECT value FROM meta WHERE key='schema_version'").fetchone()[0] == "10"
+        "SELECT value FROM meta WHERE key='schema_version'").fetchone()[0] == "11"
     assert store.get_project("proj").auto_merge is False
 
     db = tmp_path / "v6.db"
@@ -206,7 +206,7 @@ def test_migration_v7_adds_auto_merge(store, tmp_path):
         assert "auto_merge" in cols
         assert s.get_project("p").auto_merge is False
         assert s._conn.execute(
-            "SELECT value FROM meta WHERE key='schema_version'").fetchone()[0] == "10"
+            "SELECT value FROM meta WHERE key='schema_version'").fetchone()[0] == "11"
     finally:
         s.close()
 
@@ -291,7 +291,7 @@ def test_migration_v10(tmp_path):
     s = Store(db)
     try:
         assert s._conn.execute(
-            "SELECT value FROM meta WHERE key='schema_version'").fetchone()[0] == "10"
+            "SELECT value FROM meta WHERE key='schema_version'").fetchone()[0] == "11"
         assert s.get_project("p").high_priority is False
         assert s.get_project("p").max_workers == 3
     finally:
@@ -316,7 +316,7 @@ def test_migration_v8(tmp_path):
     s = Store(db)
     try:
         assert s._conn.execute(
-            "SELECT value FROM meta WHERE key='schema_version'").fetchone()[0] == "10"
+            "SELECT value FROM meta WHERE key='schema_version'").fetchone()[0] == "11"
         assert s.get_project("p").max_workers is None
         assert s.get_settings()["max_workers_total"] == 4
     finally:
@@ -393,7 +393,7 @@ def test_agent_statuses_batch(store):
 def test_agent_status_migration_v6(store):
     row = store._conn.execute(
         "SELECT value FROM meta WHERE key='schema_version'").fetchone()
-    assert row["value"] == "10"
+    assert row["value"] == "11"
     assert store._conn.execute(
         "SELECT 1 FROM sqlite_master WHERE name='task_agent_status'").fetchone()
     t = store.create_task("A", project_id="proj")

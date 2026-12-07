@@ -1729,6 +1729,8 @@ function openNewProj() {
   $("#p-name").value = "";
   $("#p-id").value = "";
   $("#p-id").disabled = false;
+  $("#p-description").value = "";
+  $("#p-goal").value = "";
   $("#p-path").value = "";
   $$(".swatch").forEach(s => s.classList.toggle("is-active", s.dataset.color === "#F10D30"));
   resetSourceWizard();
@@ -1744,6 +1746,8 @@ function openEditProj(p) {
   $("#p-name").value = p.name;
   $("#p-id").value = p.id;
   $("#p-id").disabled = true;     // id is immutable (FK on tasks)
+  $("#p-description").value = p.description || "";
+  $("#p-goal").value = p.goal || "";
   $("#p-path").value = p.path || "";
   setMaxWorkersField(p.max_workers);
   $("#p-high-priority").checked = !!p.high_priority;
@@ -1767,6 +1771,8 @@ async function saveProj() {
   const name = $("#p-name").value.trim();
   const id = $("#p-id").value.trim();
   const path = $("#p-path").value.trim();
+  const description = $("#p-description").value.trim();
+  const goal = $("#p-goal").value.trim();
   const colorEl = $(".swatch.is-active");
   const color = colorEl ? colorEl.dataset.color : "#F10D30";
   // The icon is auto-generated from the first letter of the name; the
@@ -1812,6 +1818,7 @@ async function saveProj() {
     try {
       await api("PATCH", `/api/projects/${editingProjId}`, {
         name, color, icon, path, max_workers: maxWorkers, high_priority: highPriority,
+        description, goal,
       });
     } catch (e) {
       toast(`Error: ${e.message}`, "err");
@@ -1824,7 +1831,7 @@ async function saveProj() {
       return;
     }
     try {
-      await api("POST", "/api/projects", { id, name, color, icon, path });
+      await api("POST", "/api/projects", { id, name, color, icon, path, description, goal });
       savedId = id;
     } catch (e) {
       toast(`Error: ${e.message}`, "err");

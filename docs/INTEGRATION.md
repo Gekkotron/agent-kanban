@@ -53,8 +53,8 @@ Restart Claude Code (or run `claude mcp list` to confirm `✓ Connected`). 16 to
 | Tool | Purpose |
 |---|---|
 | `kanban_columns` | list of columns + ownership semantics |
-| `kanban_projects` | projects with task counts per column |
-| `kanban_board` | compact overview of one project (counts + first cards per column) |
+| `kanban_projects` | projects with description, goal and task counts per column |
+| `kanban_board` | compact overview of one project (its description and goal, counts + first cards per column) |
 | `kanban_list` | tasks with optional status / assignee / project filters |
 | `kanban_search` | substring search in title/description |
 | `kanban_my_active` | this agent's cards in analyst / in_progress / testing |
@@ -64,7 +64,7 @@ Restart Claude Code (or run `claude mcp list` to confirm `✓ Connected`). 16 to
 | `kanban_move` | move card to a new column; `expected_from` refuses if someone moved it meanwhile |
 | `kanban_assign` | set or clear the assignee (hand the card to another agent or lane) |
 | `kanban_comment` | append comment to history |
-| `kanban_create` | new card (unknown `project_id` is an error, not a silent default) |
+| `kanban_create` | new card (unknown `project_id` is an error, not a silent default); read the project's goal first |
 | `kanban_update` | edit title/priority/size/description/acceptance/external blocker (`""` clears it) |
 | `kanban_link` | attach memory/file/pr/url/plan link |
 | `kanban_blockers` | set/replace inter-task blockers (unknown ids and cycles are rejected) |
@@ -251,9 +251,9 @@ Key endpoints:
 |---|---|---|
 | GET | `/api/board?project=<id>` | board view (tasks grouped by column; each card carries `status`, `running`, `queued` (`[{rule, position}]`, 1 = next in line)); `include_archived=true` |
 | GET | `/api/agents` | who is running: `main` (kanban-main `state`, `enabled`, last `tick`), `workers` (running slots across projects, `agent` = their status; `question`/`approval` first), `jobs` (the board's running and queued jobs) and `counts`; read-only. Cards in `/api/board` and `GET /api/tasks/{id}` also carry `worker` (`{started, branch, worktree}` or `null`) |
-| GET | `/api/projects` | list of projects |
-| POST | `/api/projects` | create project |
-| PATCH | `/api/projects/{id}` | update a project; `max_workers` (1-20, or `null` to inherit the board-wide per-project limit) caps its concurrent agents; `high_priority` (JSON bool) makes the autopilot start its Approved cards before other projects' and hold one worker slot for it while it has cards waiting and none running |
+| GET | `/api/projects` | list of projects (each with `description` and `goal`, `""` when not set) |
+| POST | `/api/projects` | create project; optional `description` (up to 4000 chars) and `goal` (up to 2000) |
+| PATCH | `/api/projects/{id}` | update a project; `max_workers` (1-20, or `null` to inherit the board-wide per-project limit) caps its concurrent agents; `high_priority` (JSON bool) makes the autopilot start its Approved cards before other projects' and hold one worker slot for it while it has cards waiting and none running; `description` / `goal` set the project's text (`""` clears) |
 | GET / PATCH | `/api/settings` | board-wide limits `max_workers_total`, `max_workers_per_project`, `max_reviewers` (integers 1-20) and the `autopilot_enabled` switch (JSON bool, default false; turning it on runs a tick soon; PATCH takes any subset, unknown keys are 422); a new reviewer limit applies at once |
 | GET | `/api/autopilot/status` | autopilot runner state: `enabled`, and for `tick` and `sync` `last_at`, `last_result`, `last_error`, `running` (not exposed over MCP) |
 | POST | `/api/autopilot/tick` | run an autopilot tick now, ignoring the hourly timer; `{"result": str}`; 409 when a tick is running or the switch is off (not exposed over MCP) |

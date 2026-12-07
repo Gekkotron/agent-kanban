@@ -9,6 +9,12 @@
   Agents panel lists); with the sidebar collapsed, the count sits on the
   project's mark. It updates with the Agents button. `GET /api/agents` gains
   `counts.workers_by_project` (project id → running workers).
+- **Project description and goal.** Each project has a free-text description
+  and goal, editable in the project dialog and through `POST`/`PATCH
+  /api/projects` (`description` up to 4000 chars, `goal` up to 2000; `""`
+  clears). MCP `kanban_projects` and `kanban_board` return them, and the
+  CLAUDE.md block and the main agent's worker brief tell agents to read the
+  goal before they file cards, so new work moves the project toward it.
 - **Images on cards.** Paste a screenshot (Cmd/Ctrl+V) into an open card or
   the New task dialog, drop image files on it, or use "Add image". Cards show
   thumbnails (click for full size, x twice to remove) and the board shows an
