@@ -221,6 +221,9 @@ class Board:
     def comment(self, cid, text):
         self._req("POST", f"/api/tasks/{cid}/comment", {"text": text})
 
+    def projects(self):
+        return (self._req("GET", "/api/projects") or {}).get("projects", [])
+
 
 class Se:
     """super.engineering CLI. not_found means no live workspace; every other failure raises."""
@@ -307,6 +310,9 @@ class Gh:
         if not d:
             return None
         return d.get("number"), d.get("statusCheckRollup") or []
+
+    def pr_state(self, url):
+        return (self._gh(["pr", "view", url, "--json", "state"]) or {}).get("state")
 
     def pr_for_branch(self, worktree, branch):
         d = self._gh(["pr", "list", "--head", branch, "--json", "url", "--limit", "1"],
@@ -460,13 +466,20 @@ def run_sync() -> str:
         state_dir.mkdir(parents=True, exist_ok=True)
         cfg = {"state_dir": str(state_dir)}
         memo_path = str(state_dir / "sync-state.json")
-        board = Board(base)
-        n = run_once(cfg, board, Se(), Gh(), memo_path, now, notify=_notify)
-        from kanban_ui.autopilot import slots  # slots imports this module
+        board, gh = Board(base), Gh()
+        n = run_once(cfg, board, Se(), gh, memo_path, now, notify=_notify)
+        from kanban_ui.autopilot import cleanup, slots  # both import this module
         released = slots.release_finished(board.task, str(state_dir))
         msg = f"synced {n} card(s)"
         if released:
             msg += "; released " + ", ".join(f"{cid} ({state})" for _, cid, state in released)
+        try:  # after the release, and never in its way
+            cleaned = cleanup.cleanup_released(board, str(state_dir), gh)
+            if cleaned:
+                msg += "; worktrees " + ", ".join(f"{cid} ({res})" for cid, _, res in cleaned)
+        except Exception as e:  # noqa: BLE001
+            log.warning(f"kanban-sync: worktree cleanup failed: {type(e).__name__}: {e}")
+            msg += f"; worktree cleanup failed: {type(e).__name__}: {e}"
         return msg
     except Exception as e:  # noqa: BLE001
         return f"error: {type(e).__name__}: {e}"

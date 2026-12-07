@@ -15,6 +15,7 @@ Caps come from the board (Settings, per-project overrides), falling back to buil
 worker running holds one slot of the total: `claim` refuses that slot to every other project, except
 another high-priority project with no worker running. State: <state_dir>/<slug>-main-agent-state.json,
   {"T-012": {"label", "worktree", "started", "state": "running|done|blocked|cancelled", ...}}
+(the kanban-sync adds `released_by` and, once it cleaned up the worktree, `worktree_cleanup`).
 Every write holds one file lock, so the caps hold across projects and agents.
 """
 import contextlib
