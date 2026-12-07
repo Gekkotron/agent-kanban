@@ -1,6 +1,7 @@
 -- Kanban schema (SQLite)
 -- v2: added projects + tasks.project_id (migration in Store._migrate_v2).
 -- v7: projects.auto_merge (Store._migrate_v7; column added by migration only).
+-- v8: settings table + projects.max_workers (Store._migrate_v8; column added by migration only).
 -- v5: tasks.archived_at + rule_firings + command_runs + command_jobs (Store._migrate_v5).
 
 CREATE TABLE IF NOT EXISTS projects (
@@ -118,6 +119,12 @@ CREATE TABLE IF NOT EXISTS task_agent_status (
     ci          TEXT,            -- none | pending | success | failure
     source      TEXT NOT NULL,   -- actor that pushed it, e.g. agent:kanban-sync
     updated_at  TEXT NOT NULL
+);
+
+-- global settings (agent limits); values are integers stored as text
+CREATE TABLE IF NOT EXISTS settings (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
 );
 
 -- meta for migrations

@@ -678,7 +678,7 @@ class CommandRunner:
         """
         from kanban_ui.review import review_rule  # lazy: avoids a circular import
 
-        rules = [*rules, review_rule()]
+        rules = [*rules, review_rule(store)]
         by_key = {rule_key(r): r for r in rules}
         by_name = {r.get("name"): r for r in rules if r.get("name")}
         rows = store.list_command_jobs()

@@ -202,9 +202,35 @@ class Project:
     total_tasks: int = 0
     needs_me: int = 0
     auto_merge: bool = False
+    max_workers: int | None = None
 
     def to_public(self) -> dict[str, Any]:
         return asdict(self)
+
+
+# Sentinel: "argument not provided" (distinct from None, which means "clear").
+UNSET: Any = object()
+
+SETTINGS_KEYS: tuple[str, ...] = (
+    "max_workers_total", "max_workers_per_project", "max_reviewers",
+)
+
+
+def env_review_max_concurrent() -> int:
+    """KANBAN_REVIEW_MAX_CONCURRENT parsed leniently: junk -> 1, clamped to 1-20."""
+    try:
+        n = int(os.environ.get("KANBAN_REVIEW_MAX_CONCURRENT") or 1)
+    except ValueError:
+        n = 1
+    return max(1, min(20, n))
+
+
+def _settings_defaults() -> dict[str, int]:
+    return {
+        "max_workers_total": 4,
+        "max_workers_per_project": 2,
+        "max_reviewers": env_review_max_concurrent(),
+    }
 
 
 # ============================================================================
@@ -304,12 +330,22 @@ class Store:
             self._migrate_v5()
             self._migrate_v6()
             self._migrate_v7()
+            self._migrate_v8()
 
     def _schema_version(self) -> int:
         row = self._conn.execute(
             "SELECT value FROM meta WHERE key='schema_version'"
         ).fetchone()
         return int(row["value"]) if row else 1
+
+    def _migrate_v8(self) -> None:
+        """v7 → v8: settings table (via schema.sql) + projects.max_workers
+        (nullable; NULL = use the default)."""
+        cols = {r[1] for r in self._conn.execute("PRAGMA table_info(projects)").fetchall()}
+        if "max_workers" not in cols:
+            self._conn.execute("ALTER TABLE projects ADD COLUMN max_workers INTEGER")
+        if self._schema_version() < 8:
+            self._conn.execute("UPDATE meta SET value='8' WHERE key='schema_version'")
 
     def _migrate_v7(self) -> None:
         """v6 → v7: projects.auto_merge (0/1)."""
@@ -1240,6 +1276,7 @@ class Store:
         sort_order: int | None = None,
         path: str | None = None,
         auto_merge: bool | None = None,
+        max_workers: int | None | object = UNSET,
     ) -> Project:
         sets: list[str] = []
         params: list[Any] = []
@@ -1255,6 +1292,9 @@ class Store:
         if auto_merge is not None:
             sets.append("auto_merge = ?")
             params.append(1 if auto_merge else 0)
+        if max_workers is not UNSET:
+            sets.append("max_workers = ?")
+            params.append(max_workers)
         if not sets:
             p = self.get_project(project_id)
             if p is None:
@@ -1273,6 +1313,32 @@ class Store:
         p = self.get_project(project_id)
         assert p is not None
         return p
+
+    # ------------------------------------------------------------------
+    # Settings (global agent limits)
+    # ------------------------------------------------------------------
+
+    def get_settings(self) -> dict[str, int]:
+        out = _settings_defaults()
+        with self._lock:
+            rows = self._conn.execute("SELECT key, value FROM settings").fetchall()
+        for r in rows:
+            if r["key"] in out:
+                out[r["key"]] = int(r["value"])
+        return out
+
+    def update_settings(self, **values: int) -> dict[str, int]:
+        for k in values:
+            if k not in SETTINGS_KEYS:
+                raise KeyError(k)
+        with self._lock:
+            for k, v in values.items():
+                self._conn.execute(
+                    """INSERT INTO settings (key, value) VALUES (?, ?)
+                       ON CONFLICT(key) DO UPDATE SET value=excluded.value""",
+                    (k, str(int(v))),
+                )
+        return self.get_settings()
 
     # ------------------------------------------------------------------
     # Project sources (one source per project)
@@ -1345,6 +1411,7 @@ class Store:
             created_at=row["created_at"],
             path=row["path"] if "path" in row.keys() else None,
             auto_merge=bool(row["auto_merge"]) if "auto_merge" in row.keys() else False,
+            max_workers=row["max_workers"] if "max_workers" in row.keys() else None,
         )
 
     # ------------------------------------------------------------------
