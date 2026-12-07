@@ -270,9 +270,10 @@ function render(board) {
   updateNeedsMe();
   const root = $("#board");
   // A refresh of the same project keeps where the reader was; another project
-  // opens at the top.
-  const sameProject = renderedProject === state.projectId;
-  renderedProject = state.projectId;
+  // opens at the top. Compare the board being drawn, not the selected project.
+  const drawn = board.project ? board.project.id : state.projectId;
+  const sameProject = renderedProject === drawn;
+  renderedProject = drawn;
   const scrollLeft = sameProject ? root.scrollLeft : 0;
   const colScroll = sameProject ? saveColumnScroll() : new Map();
   root.innerHTML = "";
@@ -2402,12 +2403,17 @@ async function loadBoard() {
     return;
   }
   boardDirty = false;
+  // The user may switch project while this request is in flight: an answer
+  // for a project that is no longer selected is dropped, not drawn.
+  const asked = state.projectId;
   try {
-    const qs = `project=${encodeURIComponent(state.projectId)}` +
+    const qs = `project=${encodeURIComponent(asked)}` +
       (state.showArchived ? "&include_archived=true" : "");
     const board = await api("GET", `/api/board?${qs}`);
+    if (asked !== state.projectId) return;
     render(board);
   } catch (e) {
+    if (asked !== state.projectId) return;
     if (String(e.message).includes("HTTP 404")) {
       // Project not found — fall back to the first available
       const fallback = state.projects.find(p => !p.archived);
