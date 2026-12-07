@@ -61,20 +61,23 @@ def _v11_db(path):
     conn.close()
 
 
+def _project_columns(s):
+    return {r[1] for r in s._conn.execute("PRAGMA table_info(projects)").fetchall()}
+
+
 def test_migration_v12_maps_high_priority_switch(tmp_path):
     db = tmp_path / "v11.db"
     _v11_db(db)
     s = Store(db)
     try:
-        assert s._schema_version() == 12
+        assert s._schema_version() == 13
         assert s.get_project("hot").priority == "high"
         assert s.get_project("plain").priority == "normal"
         assert (s.get_project("hot").description, s.get_project("hot").goal) == ("d", "g")
         assert s.get_project("plain").max_workers == 2
-        # high_priority stays for one release, so a board not yet restarted
-        # can still PATCH it; nothing reads it any more.
-        cols = {r[1] for r in s._conn.execute("PRAGMA table_info(projects)").fetchall()}
-        assert "priority" in cols and "high_priority" in cols
+        # v13 then drops the old switch: nothing reads it any more.
+        cols = _project_columns(s)
+        assert "priority" in cols and "high_priority" not in cols
         assert "high_priority" not in s.get_project("hot").to_public()
         s.update_project("plain", priority="low")
     finally:
@@ -98,26 +101,90 @@ def test_migration_v12_redone_after_interrupted_run(tmp_path):
     conn.close()
     s = Store(db)
     try:
-        assert s._schema_version() == 12
+        assert s._schema_version() == 13
         assert s.get_project("hot").priority == "high"
         assert s.get_project("plain").priority == "normal"
     finally:
         s.close()
 
 
-def test_old_board_can_still_write_high_priority_after_v12(tmp_path):
-    """A board process on the pre-v12 code writes high_priority on every
-    project PATCH; the migrated database must still accept it."""
-    db = tmp_path / "v11.db"
-    _v11_db(db)
-    Store(db).close()
-    conn = sqlite3.connect(db)
-    conn.execute("UPDATE projects SET high_priority=0 WHERE id='hot'")
+# ---------------------------------------------------------------------------
+# Migration v12 -> v13
+# ---------------------------------------------------------------------------
+
+
+def _v12_db(path):
+    """A v12 database: priority set, the unused high_priority still there
+    (and out of step with priority, as an old board's PATCH could leave it)."""
+    _v11_db(path)
+    conn = sqlite3.connect(path)
+    conn.executescript("""
+        ALTER TABLE projects ADD COLUMN priority TEXT NOT NULL DEFAULT 'normal';
+        UPDATE projects SET priority='high' WHERE id='hot';
+        UPDATE projects SET priority='low', high_priority=1 WHERE id='plain';
+        UPDATE projects SET high_priority=0 WHERE id='hot';
+        UPDATE meta SET value='12' WHERE key='schema_version';
+    """)
     conn.commit()
     conn.close()
-    s = Store(db)  # the old write is ignored: priority is the source of truth
+
+
+def test_migration_v13_drops_high_priority(tmp_path):
+    db = tmp_path / "v12.db"
+    _v12_db(db)
+    s = Store(db)
     try:
+        assert s._schema_version() == 13
+        assert "high_priority" not in _project_columns(s)
+        # priority is the source of truth: the stale switch is not re-read.
         assert s.get_project("hot").priority == "high"
+        assert s.get_project("plain").priority == "low"
+        assert s.get_project("plain").max_workers == 2
+        assert (s.get_project("hot").description, s.get_project("hot").goal) == ("d", "g")
+    finally:
+        s.close()
+    s = Store(db)  # reopening changes nothing
+    try:
+        assert s._schema_version() == 13
+        assert "high_priority" not in _project_columns(s)
+        assert {p.id: p.priority for p in s.list_projects()} == {"hot": "high", "plain": "low"}
+    finally:
+        s.close()
+
+
+def test_migration_v13_tolerates_sqlite_without_drop_column(tmp_path, monkeypatch):
+    """SQLite < 3.35 has no DROP COLUMN: the column stays, the store opens."""
+    db = tmp_path / "v12.db"
+    _v12_db(db)
+
+    class OldSqliteConn:
+        def __init__(self, conn):
+            self._c = conn
+
+        def execute(self, sql, *args):
+            if "DROP COLUMN" in sql:
+                raise sqlite3.OperationalError('near "DROP": syntax error')
+            return self._c.execute(sql, *args)
+
+        def __getattr__(self, name):
+            return getattr(self._c, name)
+
+    real_migrate = Store._migrate_v13
+
+    def migrate_on_old_sqlite(self):
+        conn = self._conn
+        self._conn = OldSqliteConn(conn)
+        try:
+            real_migrate(self)
+        finally:
+            self._conn = conn
+
+    monkeypatch.setattr(Store, "_migrate_v13", migrate_on_old_sqlite)
+    s = Store(db)
+    try:
+        assert s._schema_version() == 13
+        assert s.get_project("hot").priority == "high"
+        assert s.get_project("plain").priority == "low"
     finally:
         s.close()
 
@@ -125,9 +192,10 @@ def test_old_board_can_still_write_high_priority_after_v12(tmp_path):
 def test_fresh_database_has_priority_column(tmp_path):
     s = Store(tmp_path / "fresh.db")
     try:
-        cols = {r[1] for r in s._conn.execute("PRAGMA table_info(projects)").fetchall()}
+        cols = _project_columns(s)
         assert "priority" in cols
-        assert s._schema_version() == 12
+        assert "high_priority" not in cols
+        assert s._schema_version() == 13
     finally:
         s.close()
 
