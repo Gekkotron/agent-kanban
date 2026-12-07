@@ -8,6 +8,15 @@
   "Approve" button that moves it to Approved, recorded as you (as a drag
   would be). The dialog stays open and keeps unsaved edits; if the card was
   moved in the meantime, it says so and doesn't move it.
+- **Worktree cleanup for finished cards.** After the kanban-sync releases a
+  card's slot and the card reaches Done, Blocked or Cancelled, it cleans up the
+  card's worktree once. It runs `se worktree delete` (never `--force`) when
+  the card is Done, its PR is merged and the checkout has no uncommitted or
+  unpushed work. Otherwise it runs `se worktree close`, which ends the session
+  and keeps the files. It records `worktree_cleanup: deleted | closed | failed
+  | gone` in the slot entry, comments the result on the card, and never
+  touches a primary worktree or one outside the card's project. A failure
+  never holds up the slot release.
 - **Running workers in the sidebar.** Each project row shows a small
   "● N" pill with how many workers are running for it (the same workers the
   Agents panel lists); with the sidebar collapsed, the count sits on the
@@ -53,6 +62,12 @@
 
 ### Fixed
 
+- **A click outside a dialog no longer closes it.** The task detail, New
+  task, project and Settings dialogs closed on any click on the dimmed
+  background, which threw away unsaved edits. They now close only with ×,
+  Cancel, Save or Esc. Esc in one of their text fields first leaves the
+  field; press it again to close. The read-only Agents panel still closes on
+  an outside click.
 - **A board refresh keeps your place.** Every refresh (live update, the 60 s
   safety reload, 10 s polling while offline) rebuilt the columns, so each
   column you had scrolled jumped back to the top. Each column now keeps the

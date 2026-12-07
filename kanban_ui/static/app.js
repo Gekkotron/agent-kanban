@@ -2452,6 +2452,12 @@ document.addEventListener("DOMContentLoaded", async () => {
     const tag = (e.target.tagName || "").toLowerCase();
     const inField = tag === "input" || tag === "textarea" || tag === "select";
     if (e.key === "Escape") {
+      // In a dialog's text field, the first Esc only leaves the field, so a
+      // stray Esc while typing doesn't close the dialog and drop the edit.
+      if (inField && e.target.closest(".modal")) {
+        e.target.blur();
+        return;
+      }
       closeModal();
       closeNewModal();
       closeNewProj();
