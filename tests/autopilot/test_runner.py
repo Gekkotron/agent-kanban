@@ -249,3 +249,12 @@ async def test_review_sweep_defaults_to_the_github_ci_sweep(store):
     from kanban_ui import review
 
     assert AutopilotRunner(store)._review_fn is review.sweep_github_ci
+
+
+@pytest.mark.asyncio
+async def test_failed_fresh_start_sets_last_error(store):
+    store.update_settings(autopilot_enabled=1)
+    res = "tick sent (approved=1 running=0 free=4); fresh start failed: boom"
+    r = make(store, Fakes(tick_result=res))
+    await run_for(r, 0.2)
+    assert r.status()["tick"]["last_error"] == res

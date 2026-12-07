@@ -1,6 +1,11 @@
 """The hourly tick: wake the kanban main agent when there is work, open it when it is missing.
 
 Port of Kanban/bin/kanban-tick.sh steps 1-2. No lock (the runner prevents overlap) and no startup wait.
+
+Fresh start: kanban-main's conversation would otherwise grow all day (every tick, worker report and
+reply stays in it). Once it has had ``config.fresh_every()`` ticks, the next tick that finds it idle
+types ``/clear`` in its tab (a terminal tab, so ``se chat clear`` does not apply) and sends the first
+message with the tick. Its memory is the board, the state files and kanban_data/main-agent-notes.md.
 """
 from __future__ import annotations
 
@@ -15,6 +20,9 @@ from kanban_ui.autopilot import config, slots, sync
 log = logging.getLogger("kanban.autopilot")
 
 _main: dict = {"state": None, "at": None}
+# ticks sent to kanban-main's current conversation; the board starting counts as a fresh start
+_fresh: dict = {"ticks": 0}
+CLEAR_SETTLE = 3.0  # seconds for the tab to start its new conversation after /clear
 
 
 def last_main() -> dict:
@@ -90,6 +98,11 @@ class TickSe:
         self._run("agent", "send", "--worktree", worktree, "--to", f"label:{label}",
                   "--prompt", prompt, "--output", "json")
 
+    def clear(self, worktree: str, label: str) -> None:
+        """Type /clear in the agent's terminal tab: a new conversation in place, the old one kept in history."""
+        self.send(worktree, label, "/clear")
+        time.sleep(CLEAR_SETTLE)
+
 
 def _notify(msg: str) -> None:
     try:
@@ -130,11 +143,25 @@ def _decide(force, se, summary, notify) -> str:
             se.open_tab(root, config.LABEL, _read("first-message.md"))
         except Exception as e:
             return f"open failed: {e}"
+        _fresh["ticks"] = 0
         notify(f"{config.LABEL} started ({approved} approved cards).")
         return f"opened {config.LABEL} (approved={approved})"
     if state == "idle":
+        counts = f"(approved={approved} running={running} free={free})"
+        every = config.fresh_every()
+        fresh, fresh_err = every > 0 and _fresh["ticks"] >= every, None
+        msg = _read("tick-message.md")
         try:
-            se.send(root, config.LABEL, _read("tick-message.md"))
+            if fresh:
+                try:
+                    se.clear(root, config.LABEL)
+                except Exception as e:
+                    if "prompt_pending" in getattr(e, "codes", ()):
+                        raise
+                    fresh, fresh_err = False, e  # keep the old conversation; try again next tick
+                else:
+                    msg = _read("first-message.md") + "\n\n" + msg
+            se.send(root, config.LABEL, msg)
         except Exception as e:
             if "prompt_pending" in getattr(e, "codes", ()):
                 # a held prompt (a stalled paste, or a tab an older build opened with --prefill) waits for
@@ -142,7 +169,10 @@ def _decide(force, se, summary, notify) -> str:
                 notify(f"Press Enter in the {config.LABEL} tab: a prompt is waiting there.")
                 return f"skip: {config.LABEL} has a prompt waiting, press Enter in its tab"
             return f"send failed: {e}"
-        return f"tick sent (approved={approved} running={running} free={free})"
+        _fresh["ticks"] = 1 if fresh else _fresh["ticks"] + 1
+        if fresh:
+            return f"fresh start + tick sent {counts}"
+        return f"tick sent {counts}" + (f"; fresh start failed: {fresh_err}" if fresh_err else "")
     return f"skip: {config.LABEL} is {state}" + (f" ({phase})" if phase else "")
 
 

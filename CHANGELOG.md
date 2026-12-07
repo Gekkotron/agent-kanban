@@ -4,6 +4,16 @@
 
 ### Changed
 
+- **The main agent starts fresh every few ticks.** kanban-main's conversation
+  used to grow all day: every tick, worker report and reply stayed in it. Now,
+  once it has had 6 ticks (`KANBAN_MAIN_FRESH_EVERY`; `0` turns it off), the
+  next tick that finds it idle types `/clear` in its tab and sends its first
+  message again with the tick. It never clears a busy agent or one with a
+  prompt waiting; if `/clear` fails, the tick goes as usual, the board shows
+  the error and the next tick tries again. The human's standing instructions
+  and the main agent's open questions now live in
+  `kanban_data/main-agent-notes.md`, which the brief tells it to keep up to
+  date and read at every tick.
 - **Auto-merge reads CI from GitHub.** A Testing card in an Auto-merge
   project no longer needs a worker to report its CI. When it has a `pr` link
   but no green worker status, the board checks the PR's CI on GitHub every

@@ -151,7 +151,7 @@ class AutopilotRunner:
             self._st[kind]["running"] = False
         err = None
         if (result.startswith("error:") or (result.startswith("skip:") and "not reachable" in result)
-                or result.startswith(("open failed", "send failed"))):
+                or result.startswith(("open failed", "send failed")) or "fresh start failed" in result):
             err = result
             log.warning("autopilot %s: %s", kind, result)
         else:
