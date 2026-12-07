@@ -388,7 +388,7 @@ function cardEl(t) {
       ${age ? `<span class="chip chip--age" title="In this column since ${escapeHTML(localTime(t.moved_at))}">${age}</span>` : ""}
       ${t.archived_at ? `<span class="chip chip--age" title="Archived ${escapeHTML(localTime(t.archived_at))}">archived</span>` : ""}
       ${agentChipsHTML(t.agent)}
-      ${t.worker && t.worker.started ? `<span class="chip chip--elapsed" title="Worker running since ${escapeHTML(localTime(t.worker.started))}">${elapsedShort(t.worker.started)}</span>` : ""}
+      ${t.worker && t.worker.started ? `<span class="chip chip--elapsed" title="Worker running since ${escapeHTML(localTime(t.worker.started))}">\u23F1 ${elapsedShort(t.worker.started)}</span>` : ""}
     </div>
     <div class="card__title">${escapeHTML(t.title)}</div>
     ${t.agent && t.agent.state === "question" && t.agent.detail ? `<div class="card__question" title="${escapeHTML(t.agent.detail)}">${escapeHTML(t.agent.detail.split("\n")[0])}</div>` : ""}
@@ -1193,7 +1193,7 @@ function renderAgentsButton(data) {
   const btn = $("#btn-agents");
   if (!btn || !data) return;
   const c = data.counts || {};
-  const n = (c.workers || 0) + (c.jobs_running || 0) + (data.main && data.main.state === "working" ? 1 : 0);
+  const n = (c.workers || 0) + (c.jobs_running || 0) + (data.main && data.main.enabled && data.main.state === "working" ? 1 : 0);
   btn.textContent = `\u{1F916} ${n}`;
   btn.classList.toggle("is-needs-me", (c.needs_me || 0) > 0);
   btn.setAttribute("aria-label", `Running agents: ${n}`);
@@ -1204,12 +1204,19 @@ function agentsRowAttrs(projectId, taskId) {
 }
 
 function renderAgentsPanel(data) {
-  if (!data) return;
+  const body = $("#agents-body");
+  if (!data) {
+    body.innerHTML = `<div class="agents__empty">Couldn't load agents. Retrying\u2026</div>`;
+    return;
+  }
+  const focused = document.activeElement && body.contains(document.activeElement) ? document.activeElement.dataset.task : null;
   const m = data.main || {};
   const t = m.tick || {};
   const parts = [];
-  const stateTxt = m.state ? `${AGENT_ICON[m.state] || ""} ${escapeHTML(m.state)}` : "not checked yet";
-  const checked = t.last_at ? `checked ${escapeHTML(localTime(t.last_at))}` : "";
+  const stateTxt = !m.enabled ? "autopilot off"
+    : m.state ? `${AGENT_ICON[m.state] || ""} ${escapeHTML(m.state)}` : "not checked yet";
+  const checked = !m.enabled || !m.state_at ? ""
+    : m.state ? `checked ${escapeHTML(localTime(m.state_at))}` : `not checked since ${escapeHTML(localTime(m.state_at))}`;
   parts.push(`<section class="agents__sec"><h3>kanban-main</h3>
     <div class="agents__row"><span class="agents__main-state">${stateTxt}</span>${checked ? ` <span class="agents__muted">${checked}</span>` : ""}
     ${t.last_result ? `<div class="agents__muted">${escapeHTML(t.last_result)}</div>` : ""}
@@ -1218,7 +1225,7 @@ function renderAgentsPanel(data) {
   const ws = data.workers || [];
   parts.push(`<section class="agents__sec"><h3>Workers</h3>` + (ws.length ? ws.map((w) => {
     const a = w.agent || {};
-    const icon = a.state && AGENT_ICON[a.state] ? `<span class="chip chip--agent chip--agent-${escapeHTML(a.state)}" title="${escapeHTML(a.state)}">${AGENT_ICON[a.state]}</span>` : "";
+    const icon = a.state && AGENT_ICON[a.state] ? `<span class="chip chip--agent chip--agent-${escapeHTML(a.state)}${w.stale ? " is-stale" : ""}" title="${escapeHTML(a.state)}">${AGENT_ICON[a.state]}</span>` : "";
     const pr = a.pr_number != null && CI_ICON[a.ci] ? `<span class="chip chip--pr chip--pr-${escapeHTML(a.ci)}" title="PR #${escapeHTML(String(a.pr_number))} \u00b7 CI ${escapeHTML(a.ci)}">#${escapeHTML(String(a.pr_number))} ${CI_ICON[a.ci]}</span>` : "";
     const q = a.state === "question" && a.detail ? `<div class="agents__question">${escapeHTML(a.detail.split("\n")[0])}</div>` : "";
     const el = w.started ? `<span class="agents__muted" data-started="${escapeHTML(w.started)}">${escapeHTML(elapsedLong(w.started))}</span>` : "";
@@ -1231,13 +1238,17 @@ function renderAgentsPanel(data) {
   parts.push(`<section class="agents__sec"><h3>Board jobs</h3>` + (js.length ? js.map((j) => {
     const what = j.rule === "review" ? "\u{1F50D} review" : escapeHTML(j.rule || "");
     const st = j.status === "running"
-      ? `<span class="agents__muted" data-started="${escapeHTML(j.started_at || "")}" data-job="1">running ${j.started_at ? escapeHTML(String(elapsedMin(j.started_at))) : "0"} min</span>`
+      ? `<span class="agents__muted" data-started="${escapeHTML(j.started_at || "")}" data-job="1">running ${j.started_at ? escapeHTML(elapsedLong(j.started_at)) : "0 min"}</span>`
       : `<span class="agents__muted">queued #${escapeHTML(String(j.position ?? ""))}</span>`;
     const who = j.task_id ? `<strong>${escapeHTML(j.task_id)}</strong> \u00b7 ${escapeHTML(j.title || "")}` : `<span class="agents__muted">(card deleted)</span>`;
     return `<div${agentsRowAttrs(j.project_id, j.task_id)}><div class="agents__line">${j.project_id ? `<span class="agents__muted">${escapeHTML(projectName(j.project_id))}</span> \u00b7 ` : ""}${who} \u00b7 ${what} \u00b7 ${st}</div></div>`;
   }).join("") : `<div class="agents__empty">No board job</div>`) + `</section>`);
 
-  $("#agents-body").innerHTML = parts.join("");
+  body.innerHTML = parts.join("");
+  if (focused) {
+    const row = [...body.querySelectorAll("[data-task]")].find((el) => el.dataset.task === focused);
+    if (row) row.focus();
+  }
 }
 
 function projectName(id) {
@@ -1249,7 +1260,7 @@ function tickAgentsElapsed() {
   $$("#agents-body [data-started]").forEach((el) => {
     const s = el.dataset.started;
     if (!s) return;
-    el.textContent = el.dataset.job ? `running ${elapsedMin(s)} min` : elapsedLong(s);
+    el.textContent = el.dataset.job ? `running ${elapsedLong(s)}` : elapsedLong(s);
   });
 }
 
