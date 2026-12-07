@@ -512,17 +512,18 @@ function openQuickAdd(status, colEl) {
       }
     } else if (e.key === "Escape") {
       form.remove();
+      catchUpBoard();
     }
   });
   input.addEventListener("blur", () => {
-    if (!input.value.trim()) form.remove();
+    if (!input.value.trim()) { form.remove(); catchUpBoard(); }
   });
 }
 
 // ----------------------------------------------------------- Drag-drop
 
 async function handleDrop(evt) {
-  setTimeout(() => { state.isDragging = false; }, 80);
+  setTimeout(() => { state.isDragging = false; catchUpBoard(); }, 80);
   const taskId = evt.item.dataset.taskId;
   const toStatus = evt.to.dataset.status;
   // newDraggableIndex is among non-hidden; we pass newIndex relative to all elements
@@ -578,6 +579,39 @@ async function openTaskModal(taskId) {
   $(".td__body").scrollTop = 0;
   fitTitle();
   history.replaceState(history.state, "", `/p/${t.project_id}/t/${encodeURIComponent(t.id)}`);
+}
+
+// Re-fetch the open card and refresh its live sections (status, links, worker,
+// review, history) without closing the modal. Form fields the user may be
+// editing (title, description, ..., the comment box) are left untouched, and the
+// panel's scroll position is kept. A failed fetch (e.g. 404) leaves the modal as is.
+async function reloadOpenTask(id) {
+  let t;
+  try {
+    t = await api("GET", `/api/tasks/${encodeURIComponent(id)}?history_limit=${HISTORY_LIMIT}`);
+  } catch {
+    return;
+  }
+  if (!state.modalTask || state.modalTask.id !== id) return;
+  const body = $(".td__body");
+  const top = body.scrollTop;
+  const active = document.activeElement;
+  const sel = active && "selectionStart" in active ? [active.selectionStart, active.selectionEnd] : null;
+  // Keep the editable-field baseline (assignee) so saveModal's diff stays correct.
+  state.modalTask = { ...t, assignee: state.modalTask.assignee };
+  $("#m-status").textContent = STATUS_TITLE[t.status] || t.status;
+  $("#m-status").dataset.status = t.status;
+  $("#m-archived").hidden = !t.archived_at;
+  $("#btn-archive-task").textContent = t.archived_at ? "Unarchive" : "Archive";
+  renderLinks(t.links);
+  renderWorker(t.agent);
+  renderReview(t);
+  renderHistory(t.history, t.history_total);
+  body.scrollTop = top;
+  if (active && active !== document.activeElement && document.contains(active)) {
+    active.focus({ preventScroll: true });
+    if (sel) { try { active.setSelectionRange(sel[0], sel[1]); } catch {} }
+  }
 }
 
 async function copyTaskLink() {
@@ -678,12 +712,30 @@ function queuedChipHTML(t) {
 
 function renderReview(t) {
   const field = $("#m-review-field");
-  const btn = $("#btn-review");
-  const hint = $("#m-review-hint");
   const hasPr = !!taskPrUrl(t);
   field.hidden = !(t.status === "testing" && hasPr);
   if (field.hidden) return;
   const card = Object.values((state.board && state.board.tasks) || {}).flat().find(x => x.id === t.id);
+  paintReview(t, card);
+}
+
+// Refresh only the review section of the open card: the board is frozen while
+// the modal is open, so a `jobs` message fetches fresh job state itself.
+async function refreshOpenReview(id) {
+  if (!state.projectId) return;
+  try {
+    const qs = `project=${encodeURIComponent(state.projectId)}` +
+      (state.showArchived ? "&include_archived=true" : "");
+    const board = await api("GET", `/api/board?${qs}`);
+    if (!state.modalTask || state.modalTask.id !== id) return;
+    state.board = board;
+    renderReview(state.modalTask);
+  } catch {}
+}
+
+function paintReview(t, card) {
+  const btn = $("#btn-review");
+  const hint = $("#m-review-hint");
   const busy = !!(card && (card.running || []).includes("review"));
   const waiting = card && (card.queued || []).find(q => q.rule === "review");
   btn.disabled = busy || !!waiting;
@@ -811,6 +863,7 @@ function closeModal() {
   $("#modal").hidden = true;
   delete $("#modal").dataset.taskId;
   state.modalTask = null;
+  catchUpBoard();
   if (wasOpen && state.projectId && parseTaskRoute()) {
     history.replaceState(history.state, "", `/p/${state.projectId}`);
   }
@@ -889,6 +942,7 @@ function openNewModal() {
 
 function closeNewModal() {
   $("#new-modal").hidden = true;
+  catchUpBoard();
 }
 
 async function createTask() {
@@ -1117,6 +1171,7 @@ async function openSettings() {
 function closeSettings() {
   stopAutopilotPoll();
   $("#settings-modal").hidden = true;
+  catchUpBoard();
 }
 
 // ---- Autopilot (inside Settings) ----
@@ -1245,6 +1300,7 @@ function openEditProj(p) {
 function closeNewProj() {
   $("#proj-modal").hidden = true;
   editingProjId = null;
+  catchUpBoard();
 }
 
 async function saveProj() {
@@ -1540,6 +1596,94 @@ async function toggleAutomation() {
   await refreshAutomation();
 }
 
+// ----------------------------------------------------------- Live updates (/ws)
+
+let liveSocket = null;
+let liveConnected = false;
+let liveRetry = 0;
+let liveBoardTimer = null;
+let liveBoardFirst = 0;  // when the pending debounced reload was first requested
+const LIVE_DEBOUNCE_MS = 300;
+const LIVE_MAX_WAIT_MS = 1000;
+const LIVE_SAFETY_MS = 60000;
+
+function setLiveDot(on) {
+  liveConnected = on;
+  const dot = $("#live-dot");
+  if (!dot) return;
+  const text = on ? "Live updates" : "Offline \u2014 polling every 10 s";
+  dot.dataset.live = on ? "on" : "off";
+  dot.title = text;
+  dot.setAttribute("aria-label", text);
+}
+
+// Debounced reload of board and sidebar (badges, Needs me chip, tab title).
+// A steady stream of messages cannot postpone it past LIVE_MAX_WAIT_MS.
+function scheduleBoardReload() {
+  const now = Date.now();
+  if (!liveBoardTimer) liveBoardFirst = now;
+  clearTimeout(liveBoardTimer);
+  const wait = Math.max(0, Math.min(LIVE_DEBOUNCE_MS, liveBoardFirst + LIVE_MAX_WAIT_MS - now));
+  liveBoardTimer = setTimeout(() => {
+    liveBoardTimer = null;
+    loadBoard();
+    loadProjects();
+  }, wait);
+}
+
+function connectLive() {
+  const proto = location.protocol === "https:" ? "wss:" : "ws:";
+  let ws;
+  try {
+    ws = new WebSocket(`${proto}//${location.host}/ws`);
+  } catch {
+    setLiveDot(false);
+    return;
+  }
+  liveSocket = ws;
+  ws.onmessage = (ev) => {
+    let msg;
+    try { msg = JSON.parse(ev.data); } catch { return; }
+    if (msg.type === "hello") {
+      liveRetry = 0;
+      setLiveDot(true);
+      // Catch up on anything missed while disconnected.
+      scheduleBoardReload();
+      if (state.modalTask) reloadOpenTask(state.modalTask.id);
+      return;
+    }
+    onLiveMessage(msg);
+  };
+  ws.onclose = () => {
+    if (liveSocket !== ws) return;
+    setLiveDot(false);
+    const delay = Math.min(30000, 1000 * 2 ** liveRetry++);
+    setTimeout(connectLive, delay);
+  };
+  ws.onerror = () => { try { ws.close(); } catch {} };
+}
+
+function onLiveMessage(msg) {
+  switch (msg.type) {
+    case "task":
+    case "agent":
+    case "jobs":
+      scheduleBoardReload();  // also refreshes badges for other projects
+      if (msg.id && state.modalTask && state.modalTask.id === msg.id) {
+        reloadOpenTask(msg.id);
+        if (msg.type === "jobs") refreshOpenReview(msg.id);
+      }
+      break;
+    case "project":
+      if (msg.id === state.projectId) scheduleBoardReload();
+      else loadProjects();
+      break;
+    case "autopilot":
+      if (!$("#settings-modal").hidden) refreshAutopilot();
+      break;
+  }
+}
+
 async function loadProjects() {
   try {
     const r = await api("GET", "/api/projects?include_archived=true");
@@ -1550,13 +1694,25 @@ async function loadProjects() {
   }
 }
 
+// A board reload skipped because a modal was open or a drag was running is
+// remembered here and replayed by catchUpBoard() once the blocker is gone.
+let boardDirty = false;
+function catchUpBoard() {
+  if (boardDirty) scheduleBoardReload();
+}
+
 async function loadBoard() {
   if (!state.projectId) return;
-  if (state.isDragging) return;
-  if ($("#modal").hidden === false) return;
-  if ($("#new-modal").hidden === false) return;
-  if ($("#proj-modal").hidden === false) return;
-  if ($("#settings-modal").hidden === false) return;
+  if (state.isDragging
+    || $("#modal").hidden === false
+    || $("#new-modal").hidden === false
+    || $("#proj-modal").hidden === false
+    || $("#settings-modal").hidden === false
+    || document.querySelector(".col__quickadd-form")) {
+    boardDirty = true;
+    return;
+  }
+  boardDirty = false;
   try {
     const qs = `project=${encodeURIComponent(state.projectId)}` +
       (state.showArchived ? "&include_archived=true" : "");
@@ -1834,6 +1990,15 @@ document.addEventListener("DOMContentLoaded", async () => {
   }
   if (linked) await openTaskModal(linked.id);
 
-  // Polling
-  setInterval(() => { loadBoard(); loadProjects(); }, 10000);
+  // Fast polling: only a fallback while the live socket is down.
+  setInterval(() => { if (!liveConnected) { loadBoard(); loadProjects(); } }, 10000);
+  connectLive();
+
+  // Safety net while connected: time-based state (stale workers, age chips),
+  // links added without a history row, same-column reorders, half-open sockets.
+  setInterval(() => { if (liveConnected) scheduleBoardReload(); }, LIVE_SAFETY_MS);
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") scheduleBoardReload();
+  });
+  window.addEventListener("online", scheduleBoardReload);
 });

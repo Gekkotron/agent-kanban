@@ -4,6 +4,13 @@
 
 ### Added
 
+- **Live updates.** The board, the sidebar badges and an open card now update
+  as changes happen, over a push-only WebSocket (`/ws`) that carries "what
+  changed" and nothing else; the page reloads through the REST API. A small
+  dot in the top bar shows the connection state. If the socket drops, the
+  page falls back to polling every 10 s and reconnects with backoff. While
+  connected it still refreshes every 60 s and when the tab becomes visible
+  again. Cross-origin pages are refused unless listed in `KANBAN_CORS_ORIGINS`.
 - **"Needs me" badges.** The sidebar shows ❓N next to each project with
   workers waiting on you, the "Needs me" chip shows the count for the current
   project, and the tab title carries the total, e.g. `(3) Kanban — Project`.

@@ -341,3 +341,25 @@ async def test_queued_jobs_of_a_missing_rule_are_kept(store, tmp_path):
     rules_mod._commands.restore(store, [edited])
     jobs = store.list_command_jobs()
     assert [(j["rule_key"], j["state"]) for j in jobs] == [(rules_mod.rule_key(edited), "queued")]
+
+
+@pytest.mark.asyncio
+async def test_reattached_job_publishes_jobs_on_attach_and_finish(store, monkeypatch):
+    sent = []
+    monkeypatch.setattr(rules_mod.live, "publish", lambda m: sent.append(m))
+    rule = {"name": "agent", "trigger": {"type": "task_moved", "to_status": "approved"},
+            "action": {"type": "run_command", "cmd": "/bin/true", "max_concurrent": 1}}
+    t = store.create_task("a", project_id="proj", status="approved")
+    proc, start = _sleeper()
+    store.save_command_job(rules_mod.rule_key(rule), t.id, state="running", rule_name="agent",
+                           ctx={"task_id": t.id}, pid=proc.pid, proc_start=start)
+    rules_mod._commands.restore(store, [rule])
+    expected = {"type": "jobs", "id": t.id}
+    assert sent == [expected]
+    proc.kill()
+    proc.wait()
+    for _ in range(100):
+        if len(sent) >= 2:
+            break
+        await asyncio.sleep(0.1)
+    assert sent == [expected, expected]

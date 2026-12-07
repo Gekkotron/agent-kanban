@@ -279,6 +279,24 @@ a script's move no longer look the same.
 
 ---
 
+## Live updates (`/ws`)
+
+`GET /ws` (WebSocket) pushes "something changed" notices so a page can refresh
+without polling. Messages carry no data: reload through the REST endpoints.
+It only pushes (anything the client sends is ignored) and is not exposed
+through the HTTP MCP bridge.
+
+| `type` | extra fields | sent when |
+| --- | --- | --- |
+| `hello` | | right after connecting |
+| `task` | `id`, `project_id`, `action` | any new history row (every writer, including other processes) |
+| `agent` | `id` | agent status set or cleared |
+| `jobs` | `id` (card) | a run_command / review job is queued, starts or finishes |
+| `autopilot` | | a tick or sync finishes, or the switch changes |
+| `project` | `id` | a project is created, updated or archived |
+
+---
+
 ## Outbound webhooks (Slack / Telegram / generic)
 
 The kanban can fire HTTP notifications on changes. Config:

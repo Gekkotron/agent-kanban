@@ -40,7 +40,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Annotated, Any, AsyncIterator
 
-from fastapi import FastAPI, Header, HTTPException, Query
+from fastapi import FastAPI, Header, HTTPException, Query, WebSocket
 from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, StrictBool, StrictInt
@@ -49,7 +49,7 @@ from kanban_store import Store, STATUSES, StatusConflict, status_meta
 from kanban_store.store import DEFAULT_PROJECT_ID, LINK_TYPES, UNSET, normalize_status
 from kanban_mcp.connect import DEFAULT_ALIAS, connect as connect_mcp, detect_alias
 from kanban_mcp.policy import check_agent_may_use
-from kanban_ui import __version__
+from kanban_ui import __version__, live
 from kanban_ui.autopilot.runner import AutopilotBusy, AutopilotOff, AutopilotRunner
 from kanban_ui.review import apply_review_limit, maybe_auto_review, review_refusal, submit_review
 from kanban_ui.automation import (
@@ -148,6 +148,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     """Starts background tasks: inbox watcher + rule engine + event feed +
     webhook dispatcher."""
     global _feed, _autopilot
+    live.bind_loop(asyncio.get_running_loop())
     KANBAN_DATA.mkdir(parents=True, exist_ok=True)
     inbox = InboxWatcher(_store, _inbox_dir())
     engine = RuleEngine(_store, _rules_file())
@@ -468,6 +469,7 @@ def create_project(req: ProjectCreate) -> dict[str, Any]:
         sort_order=req.sort_order,
         path=_normalize_path(req.path),
     )
+    live.publish({"type": "project", "id": req.id})
     return p.to_public()
 
 
@@ -489,8 +491,11 @@ async def update_settings(req: SettingsUpdate) -> dict[str, Any]:
     _store.update_settings(**values)
     if "max_reviewers" in values:
         apply_review_limit(_store)
-    if values.get("autopilot_enabled") and not was_on and _autopilot is not None:
-        _autopilot.wake()
+    turned_on = bool(values.get("autopilot_enabled")) and not was_on
+    if turned_on and _autopilot is not None:
+        _autopilot.wake()  # publishes "autopilot" itself
+    elif "autopilot_enabled" in values and bool(values["autopilot_enabled"]) != was_on:
+        live.publish({"type": "autopilot"})
     return _settings_public()
 
 
@@ -531,6 +536,7 @@ async def update_project(project_id: str, req: ProjectUpdate) -> dict[str, Any]:
     if p.auto_merge and before is not None and not before.auto_merge:
         for t in _store.list_tasks(status="testing", project_id=project_id):
             maybe_auto_review(_store, t.id)
+    live.publish({"type": "project", "id": project_id})
     return p.to_public()
 
 
@@ -796,6 +802,7 @@ def archive_project(project_id: str, req: ProjectArchiveRequest) -> dict[str, An
         p = _store.archive_project(project_id, archived=req.archived)
     except KeyError:
         raise HTTPException(404, f"project {project_id} not found")
+    live.publish({"type": "project", "id": project_id})
     return p.to_public()
 
 
@@ -1004,6 +1011,7 @@ async def put_agent_status(
         raise HTTPException(404, f"task {task_id} not found")
     except ValueError as e:
         raise HTTPException(400, str(e))
+    live.publish({"type": "agent", "id": task_id})
     maybe_auto_review(_store, task_id)
     return asdict(st)
 
@@ -1012,7 +1020,9 @@ async def put_agent_status(
 def delete_agent_status(task_id: str) -> dict[str, Any]:
     if not _store.get_task(task_id, history_limit=0):
         raise HTTPException(404, f"task {task_id} not found")
-    return {"ok": True, "deleted": _store.clear_agent_status(task_id)}
+    deleted = _store.clear_agent_status(task_id)
+    live.publish({"type": "agent", "id": task_id})
+    return {"ok": True, "deleted": deleted}
 
 
 @app.post("/api/tasks/{task_id}/links", status_code=201)
@@ -1023,6 +1033,10 @@ def add_link(task_id: str, req: LinkRequest) -> dict[str, Any]:
         raise HTTPException(404, f"task {task_id} not found")
     except ValueError as e:
         raise HTTPException(400, str(e))
+    task = _store.get_task(task_id, history_limit=0)
+    if added and task is not None:
+        live.publish({"type": "task", "id": task_id,
+                      "project_id": task.project_id, "action": "link"})
     return {"ok": True, "added": added}
 
 
@@ -1296,6 +1310,12 @@ async def pick_file(default_location: str = "") -> dict[str, Any]:
     if not path:
         return {"path": None, "cancelled": True}
     return {"path": path, "cancelled": False}
+
+
+@app.websocket("/ws")
+async def live_socket(websocket: WebSocket) -> None:
+    """Push-only change notifications (see kanban_ui/live.py)."""
+    await live.register(websocket)
 
 
 # ---------------------------------------------------------------------------
