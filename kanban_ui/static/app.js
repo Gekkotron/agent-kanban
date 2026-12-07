@@ -1209,9 +1209,12 @@ function renderAgentsButton(data) {
   if (!btn || !data) return;
   const c = data.counts || {};
   const n = (c.workers || 0) + (c.jobs_running || 0) + (data.main && data.main.enabled && data.main.state === "working" ? 1 : 0);
-  btn.textContent = `\u{1F916} ${n}`;
-  btn.classList.toggle("is-needs-me", (c.needs_me || 0) > 0);
-  btn.setAttribute("aria-label", `Running agents: ${n}`);
+  const needs = c.needs_me || 0;
+  const st = needs > 0 ? "needs" : n > 0 ? "running" : "idle";
+  btn.dataset.state = st;
+  btn.querySelector(".agents-btn__label").textContent =
+    st === "needs" ? `${needs} needs you` : st === "running" ? `${n} running` : "idle";
+  btn.setAttribute("aria-label", `Running agents: ${n}` + (needs ? `, ${needs} need you` : ""));
 }
 
 function agentsRowAttrs(projectId, taskId) {

@@ -2150,8 +2150,40 @@ input.field--error {
 .field__check input { width: auto; padding: 0; }
 
 /* ---------------------------------------------------------- Agents panel */
-.agents-btn { font-variant-numeric: tabular-nums; }
-.agents-btn.is-needs-me { background: #d97706; color: #fff; border-color: #b45309; font-weight: 700; }
+/* Agents button: an activity light and a word (T-324). */
+.agents-btn {
+  --agents-light: #2F6FE0;          /* the working-card light, light theme */
+  gap: 7px;
+  padding: 0 12px;
+  background: transparent;
+  border-color: var(--line);
+  color: var(--fg);
+  font-variant-numeric: tabular-nums;
+}
+:root:not([data-theme="light"]) .agents-btn { --agents-light: #8CCBFF; }
+.agents-btn__dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: none;
+}
+.agents-btn[data-state="idle"] { color: var(--fg-muted); }
+.agents-btn[data-state="idle"] .agents-btn__dot { box-shadow: inset 0 0 0 1.5px var(--fg-muted); }
+.agents-btn[data-state="running"] .agents-btn__dot {
+  background: var(--agents-light);
+  box-shadow: 0 0 0 0 var(--agents-light);
+  animation: agents-pulse 1.6s ease-out infinite;
+}
+.agents-btn[data-state="needs"] { background: #d97706; color: #fff; border-color: #b45309; font-weight: 700; }
+.agents-btn[data-state="needs"] .agents-btn__dot { background: #fff; }
+@keyframes agents-pulse {
+  0%   { box-shadow: 0 0 0 0 color-mix(in srgb, var(--agents-light) 70%, transparent); }
+  70%  { box-shadow: 0 0 0 6px transparent; }
+  100% { box-shadow: 0 0 0 0 transparent; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .agents-btn[data-state="running"] .agents-btn__dot { animation: none; }
+}
 .modal--right { justify-content: flex-end; align-items: stretch; }
 .modal--right .modal__panel { height: 100%; max-height: 100vh; border-radius: 0; width: min(520px, 96vw); }
 .agents__sec { margin-bottom: 18px; }
