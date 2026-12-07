@@ -60,7 +60,7 @@ def test_migration_v11_adds_description_and_goal(tmp_path):
     s = Store(db)
     try:
         assert s._conn.execute(
-            "SELECT value FROM meta WHERE key='schema_version'").fetchone()[0] == "12"
+            "SELECT value FROM meta WHERE key='schema_version'").fetchone()[0] == "13"
         p = s.get_project("p")
         assert (p.description, p.goal) == ("", "")
         assert s.update_project("p", goal="Grow").goal == "Grow"

@@ -74,8 +74,9 @@
   pick order, with the project's `problem` when it can't take work. Databases
   that had the earlier on/off "High priority" switch turned on come out as High.
   Restart the board after updating: until then it still shows the old switch,
-  and changes made with it are ignored. The old `high_priority` column stays
-  in the database, unused, so a board that hasn't been restarted yet doesn't fail.
+  and saving a project from it fails once another process (the MCP server, the
+  `kanban` CLI) has opened the database with the new code. Schema v13 drops
+  the old `high_priority` column, from existing and fresh databases alike.
 - **Live updates.** The board, the sidebar badges and an open card now update
   as changes happen, over a push-only WebSocket (`/ws`) that carries "what
   changed" and nothing else; the page reloads through the REST API. A small

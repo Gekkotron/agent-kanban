@@ -394,6 +394,7 @@ class Store:
             self._migrate_v10()
             self._migrate_v11()
             self._migrate_v12()
+            self._migrate_v13()
 
     def _schema_version(self) -> int:
         row = self._conn.execute(
@@ -411,10 +412,8 @@ class Store:
         mapping. The mapping is keyed on the stored version, not on the column
         being present, so an interrupted run is simply redone.
 
-        high_priority is left in place (nothing reads it any more): a board
-        process still running the old code writes it on every project PATCH,
-        and dropping it would turn those requests into 500s until a restart.
-        A later migration can drop it once no process writes it."""
+        high_priority was left in place for one release, so a board process
+        still running the old code could PATCH it; v13 drops it."""
         self._conn.execute("BEGIN IMMEDIATE")
         try:
             if self._schema_version() < 12:
@@ -437,6 +436,29 @@ class Store:
             self._conn.execute("ROLLBACK")
             raise
 
+    def _migrate_v13(self) -> None:
+        """v12 → v13: drop the unused projects.high_priority column.
+
+        One IMMEDIATE transaction, like v12. The drop is keyed on the column
+        being present, so it is a no-op on a fresh database and on reopen.
+        SQLite < 3.35 has no DROP COLUMN: the column then stays, unused."""
+        self._conn.execute("BEGIN IMMEDIATE")
+        try:
+            cols = {
+                r[1] for r in self._conn.execute("PRAGMA table_info(projects)").fetchall()
+            }
+            if "high_priority" in cols:
+                try:
+                    self._conn.execute("ALTER TABLE projects DROP COLUMN high_priority")
+                except sqlite3.OperationalError:
+                    pass
+            if self._schema_version() < 13:
+                self._conn.execute("UPDATE meta SET value='13' WHERE key='schema_version'")
+            self._conn.execute("COMMIT")
+        except BaseException:
+            self._conn.execute("ROLLBACK")
+            raise
+
     def _migrate_v11(self) -> None:
         """v10 → v11: projects.description + projects.goal (free text, '' = not set);
         agents read the goal before filing cards."""
@@ -450,14 +472,9 @@ class Store:
             self._conn.execute("UPDATE meta SET value='11' WHERE key='schema_version'")
 
     def _migrate_v10(self) -> None:
-        """v9 → v10: projects.high_priority (0/1): the autopilot picks these
-        projects' Approved cards first and holds a worker slot for them."""
-        cols = {r[1] for r in self._conn.execute("PRAGMA table_info(projects)").fetchall()}
-        # v12 replaced the column with projects.priority: never bring it back.
-        if "high_priority" not in cols and "priority" not in cols:
-            self._conn.execute(
-                "ALTER TABLE projects ADD COLUMN high_priority INTEGER NOT NULL DEFAULT 0"
-            )
+        """v9 → v10: used to add projects.high_priority (0/1). v12 replaced it
+        with projects.priority and v13 drops it, so the column is no longer
+        added: a v9 database has no switched-on project for v12 to map."""
         if self._schema_version() < 10:
             self._conn.execute("UPDATE meta SET value='10' WHERE key='schema_version'")
 
