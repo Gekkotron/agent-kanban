@@ -62,6 +62,7 @@ from pathlib import Path
 from typing import Any
 
 from kanban_store import Store, STATUSES
+from kanban_ui import live
 from kanban_store.store import RESOLVED_STATUSES
 
 log = logging.getLogger("kanban.automation.rules")
@@ -559,8 +560,10 @@ class CommandRunner:
         ):
             queue.append(job)
             self._persist(job, "queued")
+            live.publish({"type": "jobs", "id": task_id})
             return f"run_command {name} queued ({len(queue)} waiting)"
         self._start(job)
+        live.publish({"type": "jobs", "id": task_id})
         return f"run_command {name} {args}"
 
     @staticmethod
@@ -664,6 +667,7 @@ class CommandRunner:
         self.history.insert(0, {"ts": _ts(), "rule": job["rule"],
                                 "task_id": job["task_id"], "pid": pid, "rc": rc})
         self.history = self.history[:20]
+        live.publish({"type": "jobs", "id": job["task_id"]})
         self.drain(job["key"])
 
     def restore(self, store: Store, rules: list[dict[str, Any]],
@@ -763,6 +767,7 @@ class CommandRunner:
                 job = queue[0]
                 if (job["key"], job["task_id"]) not in self._running:
                     self._start(job)
+                    live.publish({"type": "jobs", "id": job["task_id"]})
                 queue.popleft()
 
     def status(self) -> dict[str, Any]:

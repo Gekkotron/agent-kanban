@@ -11,6 +11,7 @@ import time
 from datetime import UTC, datetime
 from typing import Callable
 
+from kanban_ui import live
 from kanban_ui.automation import rules as rules_mod
 from kanban_ui.autopilot.sync import run_sync
 from kanban_ui.autopilot.tick import run_tick
@@ -60,6 +61,7 @@ class AutopilotRunner:
     def wake(self) -> None:
         """The switch just turned on: run a tick soon."""
         self._wake_evt.set()
+        live.publish({"type": "autopilot"})
 
     async def tick_now(self) -> str:
         if not self.enabled():
@@ -140,3 +142,4 @@ class AutopilotRunner:
         st["last_at"] = datetime.now(UTC).isoformat(timespec="seconds")
         st["last_result"] = result
         st["last_error"] = error
+        live.publish({"type": "autopilot"})

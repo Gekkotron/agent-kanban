@@ -30,6 +30,7 @@ import os
 from typing import Any
 
 from kanban_store import Store
+from kanban_ui import live
 from kanban_store.store import TaskHistory
 
 from .rules import emit_rule_event
@@ -105,6 +106,7 @@ class EventFeed:
             for row in rows:
                 self.cursor = row.id
                 done += 1
+                self._publish_live(row)
                 try:
                     await self._dispatch(row, quiet)
                 except Exception as e:  # noqa: BLE001 — one bad row must not stop the feed
@@ -113,6 +115,15 @@ class EventFeed:
                     _status["last_errors"] = _status["last_errors"][:10]
         _status["cursor"] = self.cursor
         return done
+
+    def _publish_live(self, row: TaskHistory) -> None:
+        try:
+            task = self.store.get_task(row.task_id, history_limit=0)
+            if task is not None:
+                live.publish({"type": "task", "id": row.task_id,
+                              "project_id": task.project_id, "action": row.action})
+        except Exception:  # noqa: BLE001 — live updates must not stop the feed
+            log.debug("live publish for history row %s failed", row.id, exc_info=True)
 
     async def _dispatch(self, row: TaskHistory, quiet: set[str]) -> None:
         event = EVENT_FOR_ACTION.get(row.action)
