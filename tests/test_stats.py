@@ -188,14 +188,20 @@ def test_daily_buckets_are_local_days():
 def test_store_stats_rows(store):
     t1 = store.create_task("one", project_id="proj")
     t2 = store.create_task("two", project_id="proj")
+    t3 = store.create_task("three", project_id="proj")
     store.move_task(t1.id, "testing", actor="claude:T-1")
-    store.move_task(t1.id, "done", actor="claude:review")
-    store.add_comment(t1.id, "✅ merged #12 at abc1234", actor="claude:review")
+    # The review runner's normal path: the merge text is the comment of the move to Done.
+    store.move_task(t1.id, "done", actor="claude:review", comment="✅ merged #12 at abc1234",
+                    expected_from="testing")
     store.add_comment(t2.id, "not ✅ merged #1", actor="user")
+    store.move_task(t2.id, "testing", actor="user", comment="not ✅ merged #1")
+    # Its fallback: the card had already left Testing, so it only comments.
+    store.add_comment(t3.id, "✅ merged #13 at def5678", actor="claude:review")
     store.add_link(t1.id, "pr", "https://github.com/o/r/pull/12")
     r = store.stats_rows()
-    assert [(m[0], m[1], m[3]) for m in r["moves"]] == [(t1.id, "proj", "testing"), (t1.id, "proj", "done")]
-    assert [(m[0], m[1]) for m in r["merged"]] == [(t1.id, "proj")]
+    assert [(m[0], m[1], m[3]) for m in r["moves"]] == [
+        (t1.id, "proj", "testing"), (t1.id, "proj", "done"), (t2.id, "proj", "testing")]
+    assert [(m[0], m[1]) for m in r["merged"]] == [(t1.id, "proj"), (t3.id, "proj")]
     assert r["pr_cards"] == {t1.id}
     assert set(r["moved_at"]) >= {t1.id, t2.id}
 

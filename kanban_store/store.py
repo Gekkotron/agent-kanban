@@ -716,7 +716,8 @@ class Store:
         """Raw facts for the statistics page (kanban_ui.stats), in insertion order.
 
         ``moves``: (task_id, project_id, ts, to_status) of every move; ``merged``: (task_id,
-        project_id, ts) of the review runner's "✅ merged #N" comments; ``pr_cards``: ids of cards
+        project_id, ts) of the review runner's "✅ merged #N" comments, which ride on its move
+        to Done or stand alone when the card had already left Testing; ``pr_cards``: ids of cards
         with a PR link; ``moved_at`` / ``projects``: task id -> last status change / project id.
         """
         with self._lock:
@@ -727,7 +728,8 @@ class Store:
             merged = self._conn.execute(
                 "SELECT h.task_id, t.project_id, h.ts FROM task_history h "
                 "JOIN tasks t ON t.id = h.task_id "
-                "WHERE h.action = 'comment' AND h.comment LIKE '✅ merged #%' ORDER BY h.id"
+                "WHERE h.action IN ('comment', 'move') AND h.comment LIKE '✅ merged #%' "
+                "ORDER BY h.id"
             ).fetchall()
             prs = self._conn.execute(
                 "SELECT DISTINCT task_id FROM task_links WHERE type = 'pr'"
