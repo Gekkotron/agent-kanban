@@ -7,7 +7,7 @@ Endpoints:
     GET    /api/board?project=        — tasks of a project + column meta
     GET    /api/projects              — list of projects with task_counts
     POST   /api/projects              — create a project
-    PATCH  /api/projects/{id}         — update (name/color/icon/sort_order)
+    PATCH  /api/projects/{id}         — update (name/color/icon/sort_order/max_workers)
     POST   /api/projects/{id}/archive — archive (toggle)
     GET    /api/tasks/{task_id}       — card with the newest history rows
     GET    /api/tasks/{task_id}/history — paginated history
@@ -38,19 +38,19 @@ import sys
 from contextlib import asynccontextmanager
 from dataclasses import asdict
 from pathlib import Path
-from typing import Any, AsyncIterator
+from typing import Annotated, Any, AsyncIterator
 
 from fastapi import FastAPI, Header, HTTPException, Query
 from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import AliasChoices, BaseModel, ConfigDict, Field
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, StrictInt
 
 from kanban_store import Store, STATUSES, StatusConflict, status_meta
-from kanban_store.store import DEFAULT_PROJECT_ID, LINK_TYPES, normalize_status
+from kanban_store.store import DEFAULT_PROJECT_ID, LINK_TYPES, UNSET, normalize_status
 from kanban_mcp.connect import DEFAULT_ALIAS, connect as connect_mcp, detect_alias
 from kanban_mcp.policy import check_agent_may_use
 from kanban_ui import __version__
-from kanban_ui.review import maybe_auto_review, review_refusal, submit_review
+from kanban_ui.review import apply_review_limit, maybe_auto_review, review_refusal, submit_review
 from kanban_ui.automation import (
     EventFeed,
     InboxWatcher,
@@ -291,6 +291,16 @@ class ProjectUpdate(BaseModel):
     sort_order: int | None = None
     path: str | None = None
     auto_merge: bool | None = None
+    max_workers: Annotated[StrictInt, Field(ge=1, le=20)] | None = None
+
+
+LimitInt = Annotated[StrictInt, Field(ge=1, le=20)]
+
+
+class SettingsUpdate(_Strict):
+    max_workers_total: LimitInt | None = None
+    max_workers_per_project: LimitInt | None = None
+    max_reviewers: LimitInt | None = None
 
 
 class ProjectArchiveRequest(BaseModel):
@@ -448,6 +458,20 @@ def create_project(req: ProjectCreate) -> dict[str, Any]:
     return p.to_public()
 
 
+@app.get("/api/settings")
+async def get_settings() -> dict[str, int]:
+    return _store.get_settings()
+
+
+@app.patch("/api/settings")
+async def update_settings(req: SettingsUpdate) -> dict[str, int]:
+    values = {k: v for k, v in req.model_dump().items() if k in req.model_fields_set and v is not None}
+    settings = _store.update_settings(**values)
+    if "max_reviewers" in values:
+        apply_review_limit(_store)
+    return settings
+
+
 @app.patch("/api/projects/{project_id}")
 async def update_project(project_id: str, req: ProjectUpdate) -> dict[str, Any]:
     before = _store.get_project(project_id)
@@ -461,6 +485,7 @@ async def update_project(project_id: str, req: ProjectUpdate) -> dict[str, Any]:
             # an empty string clears path in the database
             path=_normalize_path(req.path) if req.path != "" else "",
             auto_merge=req.auto_merge,
+            max_workers=req.max_workers if "max_workers" in req.model_fields_set else UNSET,
         )
     except KeyError:
         raise HTTPException(404, f"project {project_id} not found")

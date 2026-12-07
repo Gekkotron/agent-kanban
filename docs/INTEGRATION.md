@@ -252,6 +252,8 @@ Key endpoints:
 | GET | `/api/board?project=<id>` | board view (tasks grouped by column; each card carries `status`, `running`, `queued` (`[{rule, position}]`, 1 = next in line)); `include_archived=true` |
 | GET | `/api/projects` | list of projects |
 | POST | `/api/projects` | create project |
+| PATCH | `/api/projects/{id}` | update a project; `max_workers` (1-20, or `null` to inherit the board-wide per-project limit) caps its concurrent agents |
+| GET / PATCH | `/api/settings` | board-wide limits `max_workers_total`, `max_workers_per_project`, `max_reviewers` (integers 1-20; PATCH takes any subset, unknown keys are 422); a new reviewer limit applies at once |
 | POST | `/api/projects/{id}/connect` | write `.mcp.json` + CLAUDE.md block into the project directory |
 | GET | `/api/tasks/{id}` | task with the newest `history_limit` (default 200) history rows and `history_total` |
 | GET | `/api/tasks/{id}/history?limit=&before_id=` | history, page by page |

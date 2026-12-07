@@ -258,3 +258,45 @@ def test_queued_review_is_visible_on_board(client, started):
     assert cards[first.id]["running"] == ["review"] and cards[first.id]["queued"] == []
     assert cards[second.id]["running"] == []
     assert cards[second.id]["queued"] == [{"rule": "review", "position": 1}]
+
+
+# ---- live reviewer limit ---------------------------------------------------
+
+@pytest.fixture
+def reviewers_reset():
+    yield
+    main._store.update_settings(max_reviewers=1)
+    rules_mod._commands._limits[REVIEW_KEY] = 1
+
+
+def _queued(task_id):
+    return rules_mod._commands._is_queued(REVIEW_KEY, task_id)
+
+
+def test_review_rule_uses_stored_limit(reviewers_reset):
+    main._store.update_settings(max_reviewers=3)
+    assert review_rule(main._store)["action"]["max_concurrent"] == 3
+
+
+def test_raising_max_reviewers_drains_queue(client, started, reviewers_reset):
+    a, b = _card(), _card()
+    assert client.post(f"/api/tasks/{a.id}/review").status_code == 200
+    assert client.post(f"/api/tasks/{b.id}/review").status_code == 200
+    assert _queued(b.id) and not _queued(a.id)
+    assert client.patch("/api/settings", json={"max_reviewers": 2}).status_code == 200
+    board = client.get("/api/board", params={"project": "rv"}).json()
+    cards = {c["id"]: c for col in board["tasks"].values() for c in col}
+    assert cards[a.id]["running"] == ["review"] and cards[b.id]["running"] == ["review"]
+    assert not _queued(a.id) and not _queued(b.id)
+
+
+def test_lowering_max_reviewers_keeps_running(client, started, reviewers_reset):
+    main._store.update_settings(max_reviewers=2)
+    a, b, c = _card(), _card(), _card()
+    for t in (a, b):
+        assert client.post(f"/api/tasks/{t.id}/review").status_code == 200
+    assert client.patch("/api/settings", json={"max_reviewers": 1}).status_code == 200
+    assert client.post(f"/api/tasks/{c.id}/review").status_code == 200
+    assert (REVIEW_KEY, a.id) in rules_mod._commands._running
+    assert (REVIEW_KEY, b.id) in rules_mod._commands._running
+    assert _queued(c.id)

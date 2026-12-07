@@ -27,7 +27,11 @@ def _board_url() -> str:
     return f"http://{host}:{port}"
 
 
-def review_rule() -> dict[str, Any]:
+def review_rule(store: Store | None = None) -> dict[str, Any]:
+    if store is not None:
+        max_concurrent = store.get_settings()["max_reviewers"]
+    else:
+        max_concurrent = int(os.environ.get("KANBAN_REVIEW_MAX_CONCURRENT") or 1)
     return {
         "id": REVIEW_KEY,
         "name": "review",
@@ -38,10 +42,17 @@ def review_rule() -> dict[str, Any]:
             "args": ["-m", "kanban_ui.review", "{task_id}", "{mode}"],
             "env": {"KANBAN_URL": _board_url()},
             "log_file": rules_mod._default_log_file("review"),
-            "max_concurrent": int(os.environ.get("KANBAN_REVIEW_MAX_CONCURRENT") or 1),
+            "max_concurrent": max_concurrent,
             "max_runs": REVIEW_MAX_RUNS,
         },
     }
+
+
+def apply_review_limit(store: Store) -> None:
+    """Apply the stored reviewer limit now. Must run on the event loop."""
+    cmds = rules_mod._commands
+    cmds._limits[REVIEW_KEY] = store.get_settings()["max_reviewers"]
+    cmds.drain(REVIEW_KEY)
 
 
 def pr_url_for(store: Store, task: Any) -> str | None:
@@ -68,7 +79,7 @@ def review_refusal(store: Store, task: Any) -> str | None:
 
 
 def submit_review(store: Store, task: Any, mode: Literal["button", "auto"]) -> str:
-    rule = review_rule()
+    rule = review_rule(store)
     ctx = {"task_id": task.id, "mode": mode,
            "project_id": task.project_id, "title": task.title}
     return rules_mod._submit_command(store, task.id, rule["action"], ctx, rule)
