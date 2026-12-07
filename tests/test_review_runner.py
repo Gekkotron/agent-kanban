@@ -108,6 +108,15 @@ class Git:
         self.sha = "sha0"
         self.checkouts, self.removed, self.pushes, self.refreshes = [], [], [], 0
         self.push_script = [(True, "")]
+        self.events = []
+        self.deps_result = (True, "")
+
+    def deps(self, wt):
+        self.events.append(("deps", self.sha))
+        r = self.deps_result
+        if isinstance(r, Exception):
+            raise r
+        return r
 
     def checkout(self, repo, head):
         self.checkouts.append((repo, head))
@@ -120,6 +129,7 @@ class Git:
         return ["fix: thing"]
 
     def push(self, wt, head):
+        self.events.append(("push", self.sha))
         self.pushes.append(self.sha)
         s = self.push_script
         ok = s.pop(0) if len(s) > 1 else s[0]
@@ -153,6 +163,7 @@ class Claude:
         return s.pop(0) if len(s) > 1 else s[0]
 
     def fix(self, wt, text, run_dir, n):
+        self.git.events.append(("fix", self.git.sha))
         self.fix_texts.append(text)
         if self.fix_commits:
             self.git.sha = f"fix{n}"
@@ -379,7 +390,8 @@ def test_fix_without_commit_blocks(w):
 
 def test_push_rejected_restarts_once_then_blocks(w):
     w.claude.review_script = [_verdict(("important", "a.py", "bug"))]
-    w.git.push_script = [(False, "rejected")]
+    w.git.push_script = [(False, " ! [rejected]        HEAD -> feat (fetch first)\n"
+                                 "error: failed to push some refs")]
     assert w.run() == 0
     (_, comment, _), = w.blocked
     assert comment.startswith("review: ")
@@ -440,6 +452,62 @@ def test_push_failure_other_than_race_blocks(w):
     assert comment.startswith("review: push failed: fatal: Authentication failed")
     assert not any("someone pushed" in c for c in w.board.comments)
     assert not any(c.startswith("🔧") for c in w.board.comments)
+
+
+def test_fix_round_installs_deps_before_the_fix_and_before_the_push(w):
+    w.claude.review_script = [_verdict(("important", "a.py", "bug")), _verdict()]
+    assert w.run() == 0
+    assert w.git.events == [("deps", "sha0"), ("fix", "sha0"), ("deps", "fix1"), ("push", "fix1")]
+    assert w.gh.merges == ["fix1"]
+
+
+def test_clean_review_installs_no_deps(w):
+    assert w.run() == 0
+    assert w.git.events == []
+
+
+def test_deps_failure_is_commented_and_the_push_still_runs(w):
+    w.claude.review_script = [_verdict(("important", "a.py", "bug")), _verdict()]
+    w.git.deps_result = (False, "npm ci: ERESOLVE could not resolve")
+    assert w.run() == 0
+    assert w.git.pushes == ["fix1"] and w.gh.merges == ["fix1"]
+    notes = [c for c in w.board.comments if c.startswith("review: could not install dependencies")]
+    assert notes and "ERESOLVE" in notes[0]
+
+
+def test_deps_crash_is_commented_not_fatal(w):
+    w.claude.review_script = [_verdict(("important", "a.py", "bug")), _verdict()]
+    w.git.deps_result = RuntimeError("pnpm not found")
+    assert w.run() == 0
+    assert w.gh.merges == ["fix1"]
+    assert any("pnpm not found" in c for c in w.board.comments
+               if c.startswith("review: could not install dependencies"))
+
+
+def test_pre_push_hook_failure_blocks_with_the_end_of_its_output(w):
+    w.claude.review_script = [_verdict(("important", "a.py", "bug"))]
+    hook = ("> tsc --noEmit\n" + "x" * 2000
+            + "\nFAIL src/a.test.ts > adds\nAssertionError: expected 3 to be 4\n"
+            "error: failed to push some refs to 'github.com:Gekkotron/demo.git'")
+    w.git.push_script = [(False, hook)]
+    assert w.run() == 0
+    (_, comment, _), = w.blocked
+    assert comment.startswith("review: push failed: ")
+    assert "AssertionError: expected 3 to be 4" in comment
+    assert "failed to push some refs" in comment
+    assert w.gh.merges == []
+
+
+def test_hook_output_saying_rejected_is_not_a_push_race(w):
+    w.claude.review_script = [_verdict(("important", "a.py", "bug"))]
+    w.git.push_script = [(False, "FAIL src/a.test.ts\nError: promise rejected with 42\n"
+                                 "husky - pre-push script failed (code 1)\n"
+                                 "error: failed to push some refs to 'origin'")]
+    assert w.run() == 0
+    (_, comment, _), = w.blocked
+    assert comment.startswith("review: push failed: ") and "promise rejected with 42" in comment
+    assert not any("someone pushed" in c for c in w.board.comments)
+    assert w.git.refreshes == 0
 
 
 def test_auto_truncated_file_list_is_sensitive(w):

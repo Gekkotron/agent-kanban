@@ -128,9 +128,15 @@ One run = one card, run folder `~/Library/Logs/agent-kanban/runs/<T-id>/review-<
    card comment (`🔍 review round N: …`). Nits never block.
 5. **Fix** (when not clean). `claude -p` in the checkout, given the important findings
    (or failing checks) as its brief, the same way a worker brief does: fix only those, run the
-   repo's checks that work in a fresh checkout (the runner installs nothing; CI after the push
-   is the real verification), commit as Gekkotron (with `Co-Authored-By` trailer). The runner, not Claude,
-   pushes with `git push origin HEAD:<head>` (a normal push: never `--force`; a rejected push
+   repo's checks (CI after the push is the real verification), commit as Gekkotron (with
+   `Co-Authored-By` trailer). Before the fix, and again before the push if the fix changed the
+   lockfile, the runner installs the checkout's Node dependencies when it has a lockfile, with
+   the frozen install (`npm ci`, `pnpm install --frozen-lockfile`, `yarn install
+   --frozen-lockfile` / `--immutable`, `bun install --frozen-lockfile`) and the shared package
+   caches, so a repo's pre-push hook (tsc, lint, tests) can run. An install failure is commented
+   and the push still runs; the hook decides. The runner, not Claude,
+   pushes with `git push origin HEAD:<head>` (a normal push: never `--force` nor `--no-verify`;
+   a push its hook refuses blocks with the end of the hook's output; a rejected push
    because a worker pushed meanwhile → re-fetch, comment, start over from 3 once, then
    block). Comment `🔧 fix round N: <commits, one line each>`. Then back to 3.
    A PR that isn't mergeable (conflict with base) is also fixed this way: Claude merges
