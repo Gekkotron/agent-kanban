@@ -580,6 +580,39 @@ async function openTaskModal(taskId) {
   history.replaceState(history.state, "", `/p/${t.project_id}/t/${encodeURIComponent(t.id)}`);
 }
 
+// Re-fetch the open card and refresh its live sections (status, links, worker,
+// review, history) without closing the modal. Form fields the user may be
+// editing (title, description, ..., the comment box) are left untouched, and the
+// panel's scroll position is kept. A failed fetch (e.g. 404) leaves the modal as is.
+async function reloadOpenTask(id) {
+  let t;
+  try {
+    t = await api("GET", `/api/tasks/${encodeURIComponent(id)}?history_limit=${HISTORY_LIMIT}`);
+  } catch {
+    return;
+  }
+  if (!state.modalTask || state.modalTask.id !== id) return;
+  const body = $(".td__body");
+  const top = body.scrollTop;
+  const active = document.activeElement;
+  const sel = active && "selectionStart" in active ? [active.selectionStart, active.selectionEnd] : null;
+  // Keep the editable-field baseline (assignee) so saveModal's diff stays correct.
+  state.modalTask = { ...t, assignee: state.modalTask.assignee };
+  $("#m-status").textContent = STATUS_TITLE[t.status] || t.status;
+  $("#m-status").dataset.status = t.status;
+  $("#m-archived").hidden = !t.archived_at;
+  $("#btn-archive-task").textContent = t.archived_at ? "Unarchive" : "Archive";
+  renderLinks(t.links);
+  renderWorker(t.agent);
+  renderReview(t);
+  renderHistory(t.history, t.history_total);
+  body.scrollTop = top;
+  if (active && active !== document.activeElement && document.contains(active)) {
+    active.focus({ preventScroll: true });
+    if (sel) { try { active.setSelectionRange(sel[0], sel[1]); } catch {} }
+  }
+}
+
 async function copyTaskLink() {
   const t = state.modalTask;
   if (!t) return;
@@ -1540,6 +1573,77 @@ async function toggleAutomation() {
   await refreshAutomation();
 }
 
+// ----------------------------------------------------------- Live updates (/ws)
+
+let liveSocket = null;
+let liveConnected = false;
+let liveRetry = 0;
+let liveBoardTimer = null;
+
+function setLiveDot(on) {
+  liveConnected = on;
+  const dot = $("#live-dot");
+  if (!dot) return;
+  const text = on ? "Live updates" : "Offline \u2014 polling every 10 s";
+  dot.dataset.live = on ? "on" : "off";
+  dot.title = text;
+  dot.setAttribute("aria-label", text);
+}
+
+function scheduleBoardReload() {
+  clearTimeout(liveBoardTimer);
+  liveBoardTimer = setTimeout(loadBoard, 150);
+}
+
+function connectLive() {
+  const proto = location.protocol === "https:" ? "wss:" : "ws:";
+  let ws;
+  try {
+    ws = new WebSocket(`${proto}//${location.host}/ws`);
+  } catch {
+    setLiveDot(false);
+    return;
+  }
+  liveSocket = ws;
+  ws.onmessage = (ev) => {
+    let msg;
+    try { msg = JSON.parse(ev.data); } catch { return; }
+    if (msg.type === "hello") {
+      liveRetry = 0;
+      setLiveDot(true);
+      // Catch up on anything missed while disconnected.
+      scheduleBoardReload();
+      loadProjects();
+      return;
+    }
+    onLiveMessage(msg);
+  };
+  ws.onclose = () => {
+    if (liveSocket !== ws) return;
+    setLiveDot(false);
+    const delay = Math.min(30000, 1000 * 2 ** liveRetry++);
+    setTimeout(connectLive, delay);
+  };
+  ws.onerror = () => { try { ws.close(); } catch {} };
+}
+
+function onLiveMessage(msg) {
+  switch (msg.type) {
+    case "task":
+    case "agent":
+    case "jobs":
+      if (!msg.project_id || msg.project_id === state.projectId) scheduleBoardReload();
+      if (msg.id && state.modalTask && state.modalTask.id === msg.id) reloadOpenTask(msg.id);
+      break;
+    case "project":
+      loadProjects();
+      break;
+    case "autopilot":
+      if (!$("#settings-modal").hidden) refreshAutopilot();
+      break;
+  }
+}
+
 async function loadProjects() {
   try {
     const r = await api("GET", "/api/projects?include_archived=true");
@@ -1834,6 +1938,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   }
   if (linked) await openTaskModal(linked.id);
 
-  // Polling
-  setInterval(() => { loadBoard(); loadProjects(); }, 10000);
+  // Polling: only a fallback while the live socket is down.
+  setInterval(() => { if (!liveConnected) { loadBoard(); loadProjects(); } }, 10000);
+  connectLive();
 });

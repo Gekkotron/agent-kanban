@@ -440,6 +440,16 @@ button { font: inherit; }
   flex-shrink: 0;
 }
 
+.live-dot {
+  align-self: center;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #8b949e;
+  flex-shrink: 0;
+}
+.live-dot[data-live="on"] { background: #2ea043; }
+
 /* ============ Buttons ============ */
 
 .btn {
