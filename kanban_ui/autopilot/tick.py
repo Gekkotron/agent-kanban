@@ -22,18 +22,46 @@ def last_main() -> dict:
     return dict(_main)
 
 
+class SeError(RuntimeError):
+    """A failed `se` call; `codes` holds the error codes its JSON answer named (e.g. prompt_pending)."""
+
+    def __init__(self, msg: str, codes: tuple[str, ...] = ()):
+        super().__init__(msg)
+        self.codes = codes
+
+
+def _se_errors(*outputs: str) -> list[tuple[str, str]]:
+    """(code, message) pairs from an `se --output json` failure: a top-level error or per-target ones."""
+    for out in outputs:
+        try:
+            data = json.loads(out)
+        except ValueError:
+            continue
+        if not isinstance(data, dict):
+            continue
+        found = [data["error"]] if isinstance(data.get("error"), dict) else []
+        targets = (data.get("response") or {}).get("targets") or []
+        found += [t["error"] for t in targets if isinstance(t, dict) and isinstance(t.get("error"), dict)]
+        errs = [(str(e.get("code") or "error"), str(e.get("message") or "")) for e in found]
+        if errs:
+            return errs
+    return []
+
+
 class TickSe:
-    """super.engineering CLI calls the tick needs. Any failure raises RuntimeError."""
+    """super.engineering CLI calls the tick needs. Any failure raises SeError."""
 
     def _run(self, *args: str) -> str:
         try:
             p = subprocess.run([config.se_bin(), *args], capture_output=True, text=True,
                                timeout=sync.TIMEOUT, env=config.subprocess_env())
         except (OSError, subprocess.SubprocessError) as e:
-            raise RuntimeError(f"se {' '.join(args[:2])} failed: {e}") from e
+            raise SeError(f"se {' '.join(args[:2])} failed: {e}") from e
         if p.returncode != 0:
-            raise RuntimeError(f"se {' '.join(args[:2])} failed ({p.returncode}): "
-                               f"{(p.stderr or p.stdout)[:200]}")
+            errs = _se_errors(p.stdout, p.stderr)
+            detail = "; ".join(f"{c}: {m}" if m else c for c, m in errs) or (p.stderr or p.stdout)[:200]
+            raise SeError(f"se {' '.join(args[:2])} failed ({p.returncode}): {detail}",
+                          tuple(c for c, _ in errs))
         return p.stdout
 
     def agent_state(self, worktree: str, label: str) -> tuple[str, str | None] | None:
@@ -107,6 +135,10 @@ def _decide(force, se, summary, notify) -> str:
         try:
             se.send(root, config.LABEL, _read("tick-message.md"))
         except Exception as e:
+            if "prompt_pending" in getattr(e, "codes", ()):
+                # a held prompt (e.g. the prefilled first message) waits for Enter: a human step, not an error
+                notify(f"Press Enter in the {config.LABEL} tab: a prompt is waiting there.")
+                return f"skip: {config.LABEL} has a prompt waiting, press Enter in its tab"
             return f"send failed: {e}"
         return f"tick sent (approved={approved} running={running} free={free})"
     return f"skip: {config.LABEL} is {state}" + (f" ({phase})" if phase else "")
