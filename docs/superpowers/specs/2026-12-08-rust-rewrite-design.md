@@ -1,7 +1,7 @@
 # Rust rewrite (T-325) — design
 
-Working name of the new project: **kanbot** (binary `kanbot`, repo `Gekkotron/kanbot`).
-The name is not final until the human confirms it (see "Open before building").
+New project: **Kanbot** (repo `Gekkotron/Kanbot`; crate and binary `kanbot`).
+Name, owner, public visibility and MIT license confirmed by the human on 2026-12-08.
 
 ## Intent
 
@@ -420,7 +420,7 @@ Same look and behavior, minus the cut features. Changes:
    matrix builds), install script, `service install`, contract-fixture
    comparison, `docs/SWITCH.md`.
 
-**How the work is organized (proposal, pending the human's answer):**
+**How the work is organized (approved by the human on 2026-12-08):**
 - **This card (T-325)** delivers this spec, the plan, the new repo (after the
   human confirms name, owner, visibility and license) and phase 1. Phase 1 is
   pushed from a fresh clone, because this worker's worktree belongs to the old
@@ -467,8 +467,8 @@ the card at that time.
 
 ## Calls made by the worker (for the human to check)
 
-- **Name:** `kanbot`, pending confirmation. It is free on GitHub under Gekkotron
-  and on crates.io.
+- **Name:** Kanbot (confirmed). The crate and binary are lowercase `kanbot`, as
+  cargo requires; the name is free on crates.io.
 - **Identity:** env vars with no public default, instead of hardcoded Gekkotron.
 - **Dead workers:** blocked after 15 minutes gone.
 - **Problem projects:** shown in the UI, not commented on cards.
