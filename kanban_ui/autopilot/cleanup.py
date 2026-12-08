@@ -7,8 +7,14 @@ The kanban-sync runs this every minute, right after slots.release_finished. A re
   - otherwise (Blocked, Cancelled, unmerged PR, local work, or a refused delete):
     `se worktree close ITEM_ID`, which ends the session and keeps the checkout.
 A card released at testing or uat waits for its final status, so a later merge still gets a delete.
-The result is written once to the entry as `worktree_cleanup`: deleted | closed | failed | gone
-(gone: neither se nor the disk has it any more, e.g. removed by hand; no card comment then).
+The result is written to the entry as `worktree_cleanup`: deleted | closed | failed | gone
+(gone: neither se nor the disk has it any more, e.g. removed by hand; no card comment then), with
+the UTC time of the check as `cleanup_checked`. deleted and gone are final.
+A closed or failed entry is checked again once `cleanup_checked` is missing or RECHECK (an hour) old,
+so a card that was Blocked or unmerged at the first check still gets its delete after the merge, and
+a failure (se unreachable, app restart) is retried. A closed re-check only acts when decide() says
+delete; a failed re-check runs the normal flow. Each re-check stamps `cleanup_checked`, and comments
+only when the result changes (never again for a re-check that ends the same).
 A primary worktree, or one outside the card's project, is never touched.
 """
 from __future__ import annotations
@@ -19,12 +25,16 @@ import logging
 import os
 import subprocess
 import urllib.error
+from datetime import datetime, timezone
 
 from kanban_ui.autopilot import config, slots, sync
 
 log = logging.getLogger("kanban.autopilot")
 
 FINAL = ("done", "blocked", "cancelled")
+RECHECK = 3600  # seconds between two checks of a closed or failed entry
+RETRY = ("closed", "failed")
+STAMP_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 TIMEOUT = 60  # seconds: a delete removes a whole checkout
 
 
@@ -139,31 +149,52 @@ def _act(item, action, reason):
         return "failed", f"{reason + '; ' if reason else ''}close failed ({e})"
 
 
-def _pending(state_dir):
-    """[(state file, card id, entry)] for released entries not cleaned up yet."""
+def _stamp(now):
+    return now.strftime(STAMP_FORMAT)
+
+
+def _due(entry, now):
+    """True when a closed or failed entry was never re-checked, or its last check is RECHECK old."""
+    try:
+        last = datetime.strptime(str(entry.get("cleanup_checked")), STAMP_FORMAT).replace(tzinfo=timezone.utc)
+    except ValueError:
+        return True
+    return (now - last).total_seconds() >= RECHECK
+
+
+def _pending(state_dir, now):
+    """[(state file, card id, entry)] for released entries to clean up: never cleaned, or closed/failed
+    and due for the hourly re-check."""
     out = []
     for p in sorted(glob.glob(os.path.join(state_dir, "*" + slots.SUFFIX))):
         for cid, e in slots.load(p).items():
-            if (isinstance(e, dict) and e.get("worktree") and e.get("state") != "running"
-                    and "worktree_cleanup" not in e):
+            if not (isinstance(e, dict) and e.get("worktree") and e.get("state") != "running"):
+                continue
+            seen = e.get("worktree_cleanup")
+            if seen is None or (seen in RETRY and _due(e, now)):
                 out.append((p, cid, e))
     return out
 
 
-def _still_pending(state_dir, p, cid, wt):
+def _unchanged(e, wt, seen):
+    return isinstance(e, dict) and e.get("worktree") == wt and e.get("state") != "running" \
+        and e.get("worktree_cleanup") == seen
+
+
+def _still_pending(state_dir, p, cid, wt, seen):
     with slots.locked(state_dir):
-        e = slots.load(p).get(cid)
-        return isinstance(e, dict) and e.get("worktree") == wt and e.get("state") != "running" \
-            and "worktree_cleanup" not in e
+        return _unchanged(slots.load(p).get(cid), wt, seen)
 
 
-def _record(state_dir, p, cid, wt, result):
-    """Write the result unless the entry changed meanwhile (kanban-main reclaimed or dropped it)."""
+def _record(state_dir, p, cid, wt, seen, result, now):
+    """Write the result and the check time unless the entry changed meanwhile (kanban-main reclaimed
+    or dropped it)."""
     with slots.locked(state_dir):
         data = slots.load(p)
         e = data.get(cid)
-        if isinstance(e, dict) and e.get("worktree") == wt and "worktree_cleanup" not in e:
+        if _unchanged(e, wt, seen):
             e["worktree_cleanup"] = result
+            e["cleanup_checked"] = _stamp(now)
             slots.save(p, data)
 
 
@@ -174,12 +205,36 @@ def _comment(board, cid, text):
         log.warning(f"kanban-sync: {cid}: cleanup comment not posted: {type(e).__name__}: {e}")
 
 
-def cleanup_released(board, state_dir, gh):
-    """Clean up the worktree of each released, final card once. Returns [(card, worktree name, result)].
+def _evaluate(wt, card, repos, items, se_error, entry, gh, seen):
+    """(result, reason) of one cleanup attempt for a final card. Never raises."""
+    if card is None:
+        return "failed", "card no longer on the board"
+    repo = repos.get(card.get("project_id"), "")
+    if se_error:
+        return "failed", se_error
+    if _real(wt) == _real(repo):
+        return "failed", "primary worktree, left alone"
+    item = find_item(items, repo, wt)
+    if item is None:
+        if os.sep in wt and not os.path.exists(wt):
+            return "gone", ""
+        return "failed", "worktree not found in super.engineering for this project"
+    if item.get("is_primary"):
+        return "failed", "primary worktree, left alone"
+    action, why = decide(card, item, entry, gh)
+    if seen == "closed" and action == "close":
+        return "closed", why  # kept already: no second se call
+    return _act(item, action, why)
 
+
+def cleanup_released(board, state_dir, gh, now=None):
+    """Clean up the worktree of each released, final card. Returns [(card, worktree name, result)].
+
+    A closed or failed entry is checked again hourly (RECHECK) and only reported when it changed.
     board needs task(cid), projects() and comment(cid, text); gh needs pr_state(url).
     """
-    todo = _pending(state_dir)
+    now = now or datetime.now(timezone.utc)
+    todo = _pending(state_dir, now)
     if not todo:
         return []
     done = []
@@ -187,21 +242,24 @@ def cleanup_released(board, state_dir, gh):
     for p, cid, entry in todo:
         wt = entry["worktree"]
         name = os.path.basename(wt.rstrip("/"))
+        seen = entry.get("worktree_cleanup")
         try:
             card = board.task(cid) or {}
         except urllib.error.HTTPError as e:
             if e.code != 404:
                 log.warning(f"kanban-sync: {cid}: cannot read the card, cleanup later: {e}")
-                continue
+                continue  # not stamped: the next sync retries
             card = None  # deleted from the board: nothing to comment on, leave the worktree alone
         except Exception as e:  # noqa: BLE001
             log.warning(f"kanban-sync: {cid}: cannot read the card, cleanup later: {type(e).__name__}: {e}")
             continue
-        if card is not None and card.get("status") not in FINAL:
+        if card is not None and (card.get("status") not in FINAL
+                                 or (seen == "closed" and card.get("status") != "done")):
+            if seen is not None:
+                _record(state_dir, p, cid, wt, seen, seen, now)  # not final: look again in an hour
             continue
-        if not _still_pending(state_dir, p, cid, wt):
+        if not _still_pending(state_dir, p, cid, wt, seen):
             continue
-        result, reason = "failed", "card no longer on the board"
         if card is not None:
             if repos is None:
                 try:
@@ -214,23 +272,12 @@ def cleanup_released(board, state_dir, gh):
                     items = _items(_se("workspace", "list"))
                 except SeError as e:
                     se_error = str(e)
-            repo = repos.get(card.get("project_id"), "")
-            if se_error:
-                reason = se_error
-            elif _real(wt) == _real(repo):
-                reason = "primary worktree, left alone"
-            else:
-                item = find_item(items, repo, wt)
-                if item is None:
-                    if os.sep in wt and not os.path.exists(wt):
-                        result, reason = "gone", ""
-                    else:
-                        reason = "worktree not found in super.engineering for this project"
-                elif item.get("is_primary"):
-                    reason = "primary worktree, left alone"
-                else:
-                    result, reason = _act(item, *decide(card, item, entry, gh))
-        _record(state_dir, p, cid, wt, result)
+        result, reason = _evaluate(wt, card, repos, items, se_error, entry, gh, seen)
+        if seen == "closed" and result == "failed":
+            result = "closed"
+        _record(state_dir, p, cid, wt, seen, result, now)
+        if result == seen:
+            continue  # a re-check with the same outcome: stamped, nothing to report or comment
         log.info(f"kanban-sync: {cid}: worktree {name} {result}" + (f": {reason}" if reason else ""))
         done.append((cid, name, result))
         if card is None or result == "gone":
