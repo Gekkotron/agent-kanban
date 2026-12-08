@@ -589,3 +589,37 @@ def test_check_board_down():
         raise OSError("refused")
     assert check(FakeSe(state="idle"), boom).startswith("skip: board not reachable")
 
+
+
+def test_check_sends_do_not_count_toward_the_fresh_start(monkeypatch):
+    """A busy board sends many checks in an hour: they must not use up the hourly ticks' budget."""
+    monkeypatch.setenv("KANBAN_MAIN_FRESH_EVERY", "3")
+    se = FakeSe(state="idle")
+    plain = tick._read("tick-message.md")
+    for free in range(1, 11):
+        assert check(se, cap_summ(free=free)).startswith("tick sent")
+    assert not se.cleared and tick._fresh["ticks"] == 0
+    assert [m[2] for m in se.sent] == [plain] * 10  # no save-notes ask either
+    for _ in range(3):
+        go(se, summ(approved=1))
+    assert not se.cleared
+    assert go(se, summ(approved=1))[0].startswith("fresh start + tick sent")
+
+
+def test_check_never_starts_a_fresh_start(monkeypatch):
+    monkeypatch.setitem(tick._fresh, "ticks", 6)
+    se = FakeSe(state="idle")
+    assert check(se, cap_summ()).startswith("tick sent")
+    assert not se.cleared and se.sent[-1][2] == tick._read("tick-message.md")
+    assert tick._fresh == {"ticks": 6, "cleared": False}
+    assert go(se, summ(approved=1))[0].startswith("fresh start + tick sent")  # the hourly tick does
+
+
+def test_check_delivers_an_owed_first_message(monkeypatch):
+    """An hourly tick cleared the tab but could not send: the check sends the first message, no /clear."""
+    monkeypatch.setitem(tick._fresh, "cleared", True)
+    monkeypatch.setitem(tick._fresh, "ticks", 6)
+    se = FakeSe(state="idle")
+    assert check(se, cap_summ()).startswith("fresh start + tick sent")
+    assert not se.cleared and se.sent[-1][2] == _fresh_msg()
+    assert tick._fresh == {"ticks": 0, "cleared": False}

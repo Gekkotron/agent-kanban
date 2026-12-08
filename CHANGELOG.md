@@ -13,7 +13,10 @@
   the tick, which messages `kanban-main` only when it is idle. The same picture
   is never sent twice in a row, so a `kanban-main` that chose not to claim is
   not prompted every minute. Settings shows the last capacity check. The tick
-  and the check share one lock and never message `kanban-main` together.
+  and the check share one lock and never message `kanban-main` together. Only
+  hourly ticks count toward the main agent's fresh start
+  (`KANBAN_MAIN_FRESH_EVERY`), and only they start one: a busy board does not
+  clear its conversation more often.
 
 - **The autopilot recovers after a super.engineering restart or a connection
   failure.** A restart gives every worker a new id, and the sync only knew the

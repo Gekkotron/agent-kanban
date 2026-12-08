@@ -5,7 +5,8 @@ Two callers. The hourly tick (``run_tick``) always messages an idle kanban-main.
 call, and runs the same path only when a card is claimable (a free slot overall and a project with
 Approved cards under its own cap) and that picture changed since kanban-main was last told. So a
 raised cap, a released slot or a newly Approved card is picked up within a minute, and a kanban-main
-that chose not to claim is not prompted again every minute.
+that chose not to claim is not prompted again every minute. Only the hourly tick counts toward the
+fresh start below and starts one: a busy board can send many checks in an hour.
 
 Port of Kanban/bin/kanban-tick.sh steps 1-2. No lock (the runner prevents overlap) and no startup wait.
 
@@ -34,7 +35,8 @@ from kanban_ui.autopilot import config, slots, sync
 log = logging.getLogger("kanban.autopilot")
 
 _main: dict = {"state": None, "at": None}
-# ticks: sent to kanban-main's current conversation; the board starting counts as a fresh start.
+# ticks: hourly ticks sent to kanban-main's current conversation (capacity-check sends do not count);
+# the board starting counts as a fresh start.
 # cleared: /clear went through but the new conversation has not had its first message yet.
 _fresh: dict = {"ticks": 0, "cleared": False}
 # what kanban-main could claim when it was last sent a tick (see _claim_signature); None: nothing
@@ -166,7 +168,9 @@ def _claim_signature(info: dict) -> tuple | None:
     return (free, rows) if free > 0 and rows else None
 
 
-def _decide(force, se, summary, notify) -> str:
+def _decide(force, se, summary, notify, counts_toward_fresh: bool = True) -> str:
+    """`counts_toward_fresh` is False for the capacity check: its sends neither use up the fresh-start
+    budget nor clear the conversation, they only deliver a first message an earlier tick still owes."""
     try:
         info = summary()
     except Exception as e:
@@ -200,7 +204,7 @@ def _decide(force, se, summary, notify) -> str:
         counts = f"(approved={approved} running={running} free={free})"
         every = config.fresh_every()
         cleared = _fresh["cleared"]  # an earlier tick cleared the tab but could not send: no second /clear
-        due = not cleared and every > 0 and _fresh["ticks"] >= every
+        due = counts_toward_fresh and not cleared and every > 0 and _fresh["ticks"] >= every
         note = ""
         if due and not _notes_path().exists():
             # the conversation never saved its notes (it predates the notes file, or ignored the ask):
@@ -219,7 +223,11 @@ def _decide(force, se, summary, notify) -> str:
                     cleared = _fresh["cleared"] = True
             if cleared:
                 msg = _read("first-message.md") + "\n\n" + msg
-            if every > 0 and (1 if cleared else _fresh["ticks"] + 1) >= every:
+            if counts_toward_fresh:
+                ticks = 1 if cleared else _fresh["ticks"] + 1
+            else:
+                ticks = 0 if cleared else _fresh["ticks"]
+            if counts_toward_fresh and every > 0 and ticks >= every:
                 msg += "\n\n" + _read("save-notes-message.md")  # this conversation's last tick
             try:
                 se.send(root, config.LABEL, msg)
@@ -240,7 +248,7 @@ def _decide(force, se, summary, notify) -> str:
                 notify(f"Press Enter in the {config.LABEL} tab: a prompt is waiting there.")
                 return f"skip: {config.LABEL} has a prompt waiting, press Enter in its tab"
             return f"send failed: {e}"
-        _fresh.update(ticks=1 if cleared else _fresh["ticks"] + 1, cleared=False)
+        _fresh.update(ticks=ticks, cleared=False)
         _told["sig"] = _claim_signature(info)
         if cleared:
             return f"fresh start + tick sent {counts}"
@@ -268,4 +276,4 @@ def run_check(*, se: TickSe | None = None, summary: Callable[[], dict] | None = 
         return f"nothing to claim (free={info.get('free', 0)})"
     if sig == _told["sig"]:
         return f"skip: kanban-main already told (free={sig[0]})"
-    return _decide(False, se or TickSe(), lambda: info, notify or _notify)
+    return _decide(False, se or TickSe(), lambda: info, notify or _notify, counts_toward_fresh=False)
