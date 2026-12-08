@@ -80,17 +80,17 @@ def fake_runner(client):
         return "synced 0 card(s)"
 
     runner = main._autopilot
-    old = runner._tick_fn, runner._sync_fn
-    runner._tick_fn, runner._sync_fn = tick, sync
+    old = runner._tick_fn, runner._sync_fn, runner._check_fn
+    runner._tick_fn, runner._sync_fn, runner._check_fn = tick, sync, lambda: "nothing to claim (free=0)"
     yield calls
-    runner._tick_fn, runner._sync_fn = old
+    runner._tick_fn, runner._sync_fn, runner._check_fn = old
 
 
 def test_autopilot_status_endpoint(client, fake_runner):
     body = client.get("/api/autopilot/status").json()
     assert body["enabled"] is False
     assert set(body["tick"]) == {"last_at", "last_result", "last_error", "running"}
-    assert set(body["sync"]) == set(body["tick"])
+    assert set(body["sync"]) == set(body["tick"]) == set(body["check"])
     assert fake_runner == {"tick": 0, "sync": 0}
 
 

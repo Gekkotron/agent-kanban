@@ -4,6 +4,20 @@
 
 ### Fixed
 
+- **Free worker slots are filled within a minute, not at the next hourly
+  tick.** Raising a worker cap in Settings, or a worker finishing (its slot
+  freed by the sync), started nothing until the hourly tick woke `kanban-main`.
+  A capacity check now runs every 60 s without any model call: when a card can
+  be claimed (a free slot overall and a project with Approved cards under its
+  own cap) and that picture changed since `kanban-main` was last told, it runs
+  the tick, which messages `kanban-main` only when it is idle. The same picture
+  is never sent twice in a row, so a `kanban-main` that chose not to claim is
+  not prompted every minute. Settings shows the last capacity check. The tick
+  and the check share one lock and never message `kanban-main` together. Only
+  hourly ticks count toward the main agent's fresh start
+  (`KANBAN_MAIN_FRESH_EVERY`), and only they start one: a busy board does not
+  clear its conversation more often.
+
 - **A review blocked by a transient failure is retried.** The review runner
   moves a card to Blocked when Claude itself fails (`review: claude timed out`,
   `review: claude CLI not found`), and nothing tried again: the card and its

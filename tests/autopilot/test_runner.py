@@ -18,6 +18,8 @@ class Fakes:
         self.tick_result = tick_result
         self.sync_result = sync_result
         self.tick_delay = tick_delay
+        self.checks = 0
+        self.check_result = "nothing to claim (free=0)"
 
     def tick(self, force=False):
         self.ticks += 1
@@ -30,6 +32,10 @@ class Fakes:
     def sync(self):
         self.syncs += 1
         return self.sync_result
+
+    def check(self):
+        self.checks += 1
+        return self.check_result
 
 
 @pytest.fixture
@@ -47,7 +53,7 @@ def unpaused():
 def make(store, fakes, **kw):
     kw.setdefault("tick_every", 0.05)
     kw.setdefault("sync_every", 0.05)
-    return AutopilotRunner(store, tick_fn=fakes.tick, sync_fn=fakes.sync, **kw)
+    return AutopilotRunner(store, tick_fn=fakes.tick, sync_fn=fakes.sync, check_fn=fakes.check, **kw)
 
 
 async def run_for(runner, seconds):
@@ -93,6 +99,51 @@ async def test_wake_runs_tick(store):
     r.stop()
     await asyncio.wait_for(task, 2)
     assert f.ticks >= 1
+
+
+@pytest.mark.asyncio
+async def test_capacity_check_runs_every_sync_period(store):
+    store.update_settings(autopilot_enabled=1)
+    f = Fakes()
+    r = make(store, f, tick_every=3600.0)
+    await run_for(r, 0.3)
+    assert f.checks >= 2 and f.ticks == 1
+    assert r.status()["check"]["last_result"] == "nothing to claim (free=0)"
+
+
+@pytest.mark.asyncio
+async def test_capacity_check_off_and_paused(store):
+    f = Fakes()
+    await run_for(make(store, f), 0.2)
+    assert f.checks == 0  # switch off
+    store.update_settings(autopilot_enabled=1)
+    rules_mod._status["paused"] = True
+    r = make(store, f)
+    await run_for(r, 0.2)
+    assert f.checks == 0 and r.status()["check"]["last_result"] == "skip: automation paused"
+
+
+@pytest.mark.asyncio
+async def test_tick_and_check_never_overlap(store):
+    """Both may message kanban-main: they hold one lock."""
+    store.update_settings(autopilot_enabled=1)
+    active, overlaps = [0], [0]
+
+    def busy(result):
+        def fn(force=False):
+            active[0] += 1
+            if active[0] > 1:
+                overlaps[0] += 1
+            time.sleep(0.03)
+            active[0] -= 1
+            return result
+        return fn
+
+    r = AutopilotRunner(store, tick_fn=busy("ticked"), sync_fn=lambda: "synced 0 card(s)",
+                        check_fn=busy("checked"), tick_every=0.02, sync_every=0.02)
+    await run_for(r, 0.4)
+    assert overlaps[0] == 0
+    assert r.status()["tick"]["last_result"] == "ticked" and r.status()["check"]["last_result"] == "checked"
 
 
 @pytest.mark.asyncio

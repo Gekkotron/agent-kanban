@@ -1,7 +1,9 @@
-"""Background runner for the autopilot: hourly tick + one-minute sync, behind a switch.
+"""Background runner for the autopilot: hourly tick, one-minute sync and one-minute capacity
+check, behind a switch.
 
-Both functions are blocking (they shell out), so they run in worker threads. While the
-switch (``autopilot_enabled`` setting) is off, neither is ever called.
+All three are blocking (they shell out), so they run in worker threads. While the switch
+(``autopilot_enabled`` setting) is off, none is ever called. The tick and the check both
+message kanban-main, so they share one lock and never run at the same time.
 
 On the same one-minute cadence, the auto-review sweep reads the GitHub CI of Testing
 cards in Auto-merge projects (``kanban_ui.review.sweep_github_ci``), and every ten minutes
@@ -20,7 +22,7 @@ from typing import Any, Awaitable, Callable
 from kanban_ui import live
 from kanban_ui.automation import rules as rules_mod
 from kanban_ui.autopilot.sync import run_sync
-from kanban_ui.autopilot.tick import last_main, run_tick
+from kanban_ui.autopilot.tick import last_main, run_check, run_tick
 from kanban_ui.review import review_sweep
 
 log = logging.getLogger("kanban.autopilot")
@@ -41,18 +43,21 @@ def _blank() -> dict:
 class AutopilotRunner:
     def __init__(self, store, *, tick_fn: Callable[..., str] = run_tick,
                  sync_fn: Callable[[], str] = run_sync,
+                 check_fn: Callable[[], str] = run_check,
                  review_fn: Callable[[Any], Awaitable[Any]] = review_sweep,
                  tick_every: float = 3600.0, sync_every: float = 60.0) -> None:
         self._store = store
         self._tick_fn = tick_fn
         self._sync_fn = sync_fn
+        self._check_fn = check_fn
         self._review_fn = review_fn
         self._tick_every = tick_every
         self._sync_every = sync_every
         self._stopped = False
         self._wake_evt = asyncio.Event()
         self._stop_evt = asyncio.Event()
-        self._st = {"tick": _blank(), "sync": _blank()}
+        self._st = {"tick": _blank(), "sync": _blank(), "check": _blank()}
+        self._send_lock: asyncio.Lock | None = None  # made on the running loop (see _lock)
 
     # ------------------------------------------------------------------ public
 
@@ -62,6 +67,7 @@ class AutopilotRunner:
     def status(self) -> dict:
         return {"enabled": self.enabled(),
                 "tick": dict(self._st["tick"]), "sync": dict(self._st["sync"]),
+                "check": dict(self._st["check"]),
                 "main": last_main()}
 
     def stop(self) -> None:
@@ -78,11 +84,13 @@ class AutopilotRunner:
             raise AutopilotOff("autopilot is off")
         if self._st["tick"]["running"]:
             raise AutopilotBusy("a tick is already running")
-        return await self._run("tick", lambda: self._tick_fn(force=True))
+        async with self._lock():
+            return await self._run("tick", lambda: self._tick_fn(force=True))
 
     async def run(self) -> None:
         await asyncio.gather(self._loop("tick", self._tick_every),
                              self._loop("sync", self._sync_every),
+                             self._loop("check", self._sync_every),
                              self._review_loop())
 
     # ----------------------------------------------------------------- internal
@@ -102,11 +110,16 @@ class AutopilotRunner:
                     if now >= next_due or woke:
                         if kind == "tick":
                             self._wake_evt.clear()
-                        if kind == "tick" and rules_mod._status.get("paused"):
-                            self._record("tick", "skip: automation paused", None)
-                        elif not self._st[kind]["running"]:
-                            fn = self._tick_fn if kind == "tick" else self._sync_fn
-                            await self._run(kind, fn)
+                        if kind != "sync" and rules_mod._status.get("paused"):
+                            self._record(kind, "skip: automation paused", None)
+                        elif self._st[kind]["running"]:
+                            pass  # a manual tick is on it: no second one queued behind it
+                        elif kind == "sync":
+                            await self._run(kind, self._sync_fn)
+                        else:
+                            async with self._lock():
+                                fn = self._tick_fn if kind == "tick" else self._check_fn
+                                await self._run(kind, fn)
                         next_due = time.time() + every
             except Exception as e:  # noqa: BLE001 - the loop must never die
                 log.warning("autopilot %s loop: %s", kind, e)
@@ -130,6 +143,12 @@ class AutopilotRunner:
                 await asyncio.wait_for(self._stop_evt.wait(), self._sync_every)
             except asyncio.TimeoutError:
                 pass
+
+    def _lock(self) -> asyncio.Lock:
+        """The lock the tick and the check hold while they may message kanban-main."""
+        if self._send_lock is None:
+            self._send_lock = asyncio.Lock()
+        return self._send_lock
 
     async def _wake_or_stop(self) -> None:
         waiters = [asyncio.ensure_future(self._wake_evt.wait()),
