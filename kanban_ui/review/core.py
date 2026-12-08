@@ -36,6 +36,12 @@ _USAGE_LIMIT = re.compile(
     re.IGNORECASE,
 )
 
+# Block reasons the runner gives when Claude itself failed (not the PR): the board retries
+# these on its own (kanban_ui.review.sweep_blocked_reviews). Anything else stays Blocked.
+CLAUDE_TIMED_OUT = "review: claude timed out"
+CLAUDE_MISSING = "review: claude CLI not found"
+TRANSIENT_BLOCKS = (CLAUDE_TIMED_OUT, CLAUDE_MISSING)
+
 
 @dataclass
 class Finding:
@@ -137,6 +143,11 @@ def sensitive(paths: list[str]) -> list[str]:
 
 def is_usage_limit(text: str) -> bool:
     return bool(_USAGE_LIMIT.search(text))
+
+
+def is_transient_block(reason: str | None) -> bool:
+    """A block reason the runner gave because Claude failed, not because of the PR."""
+    return (reason or "").strip() in TRANSIENT_BLOCKS
 
 
 def findings_comment(round_no: int, findings: list[Finding]) -> str:

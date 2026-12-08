@@ -18,6 +18,22 @@
   (`KANBAN_MAIN_FRESH_EVERY`), and only they start one: a busy board does not
   clear its conversation more often.
 
+- **A review blocked by a transient failure is retried.** The review runner
+  moves a card to Blocked when Claude itself fails (`review: claude timed out`,
+  `review: claude CLI not found`), and nothing tried again: the card and its
+  kept worktree stayed Blocked until someone clicked Review & merge, even after
+  its PR was merged by hand. Every ten minutes the board now looks at the
+  Blocked cards the review blocked (`sweep_blocked_reviews`). A card whose PR
+  is merged moves to Done. A transient block at least 15 minutes old, on an
+  open PR, goes back to Testing and its review starts again in the blocked
+  run's own mode (an `auto` review stays `auto`, a Review & merge click stays
+  `button`), twice in a row at most and within the review's run budget; after
+  that one comment says so and the card stays Blocked. An `auto` review whose
+  project has since turned Auto-merge off is not retried (one comment says
+  so): a retry never becomes an unattended merge. Real blocks (merge conflicts,
+  review findings, a refused merge) are never retried. The sweep honours Pause,
+  and a paused pass does not delay the next one; a GitHub error moves nothing.
+
 - **The autopilot recovers after a super.engineering restart or a connection
   failure.** A restart gives every worker a new id, and the sync only knew the
   one saved when the worker started: it saw the worker as gone and never
