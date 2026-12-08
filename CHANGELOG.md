@@ -25,11 +25,14 @@
   its PR was merged by hand. Every ten minutes the board now looks at the
   Blocked cards the review blocked (`sweep_blocked_reviews`). A card whose PR
   is merged moves to Done. A transient block at least 15 minutes old, on an
-  open PR, goes back to Testing and its review starts again (`auto` in an
-  Auto-merge project, else `button`), twice in a row at most and within the
-  review's run budget; after that one comment says so and the card stays
-  Blocked. Real blocks (merge conflicts, review findings, a refused merge) are
-  never retried. The sweep honours Pause; a GitHub error moves nothing.
+  open PR, goes back to Testing and its review starts again in the blocked
+  run's own mode (an `auto` review stays `auto`, a Review & merge click stays
+  `button`), twice in a row at most and within the review's run budget; after
+  that one comment says so and the card stays Blocked. An `auto` review whose
+  project has since turned Auto-merge off is not retried (one comment says
+  so): a retry never becomes an unattended merge. Real blocks (merge conflicts,
+  review findings, a refused merge) are never retried. The sweep honours Pause,
+  and a paused pass does not delay the next one; a GitHub error moves nothing.
 
 - **The autopilot recovers after a super.engineering restart or a connection
   failure.** A restart gives every worker a new id, and the sync only knew the

@@ -580,13 +580,53 @@ def test_unavailable_claude_is_transient_too(client, started, github, manual_pro
     assert _status(t) == "testing" and len(_mine(started, t)) == 1
 
 
+def _auto_blocked(pid, reason=TIMED_OUT):
+    """A card whose ``auto`` review (an AUTO_KEY firing on its stay in Testing) was blocked."""
+    t, url = _pr_card(pid)
+    main._store.record_rule_firing(AUTO_KEY, t.id, t.moved_at)
+    main._store.move_task(t.id, "blocked", actor="agent:review", comment=reason,
+                          expected_from="testing")
+    return t, url
+
+
 def test_retry_in_auto_project_is_an_auto_review(client, started, github, auto_project, retry_now):
-    t, _ = _blocked_by_review(auto_project)
+    t, _ = _auto_blocked(auto_project)
     _sweep_blocked(client)
     assert [j["args"][-2:] for j in _mine(started, t)] == [[t.id, "auto"]]
     moved_at = main._store.get_task(t.id, history_limit=0).moved_at
     # The GitHub CI sweep must not start a second auto review for this stay.
     assert main._store.rule_last_fired(AUTO_KEY, t.id, moved_at) is not None
+
+
+def test_auto_retry_chain_stays_auto(client, started, github, auto_project, retry_now):
+    t, _ = _auto_blocked(auto_project)
+    _sweep_blocked(client)
+    _finish(started)
+    _block_again(t)
+    _sweep_blocked(client)
+    assert [j["args"][-1] for j in _mine(started, t)] == ["auto"]
+
+
+def test_button_review_in_auto_project_is_retried_as_button(
+        client, started, github, auto_project, retry_now):
+    """The mode comes from the blocked run, not from the project's toggle."""
+    t, _ = _blocked_by_review(auto_project)  # no AUTO_KEY firing: a Review & merge click
+    _sweep_blocked(client)
+    assert [j["args"][-2:] for j in _mine(started, t)] == [[t.id, "button"]]
+
+
+def test_auto_review_is_not_retried_once_auto_merge_is_off(
+        client, started, github, auto_project, retry_now):
+    """Turning Auto-merge off stops unattended merges: a timed-out auto review is never
+    retried as a button review, which has no sensitive-files gate (review round 1)."""
+    t, _ = _auto_blocked(auto_project)
+    main._store.update_project(auto_project, auto_merge=False)
+    assert t.id not in _sweep_blocked(client)
+    assert _status(t) == "blocked" and _mine(started, t) == []
+    notes = [n for n in _notes(t) if "Auto-merge is off" in n]
+    assert len(notes) == 1 and "Review & merge" in notes[0]
+    _sweep_blocked(client)
+    assert len([n for n in _notes(t) if "Auto-merge is off" in n]) == 1  # said once
 
 
 def test_fresh_transient_block_waits(client, started, github, manual_project):
@@ -694,6 +734,20 @@ def test_blocked_sweep_is_throttled(client, started, github, manual_project, ret
     _block_again(t)
     client.portal.call(review.sweep_blocked_reviews, main._store)
     assert github.viewed == [] and _status(t) == "blocked"
+
+
+def test_paused_sweep_does_not_use_up_the_throttle(
+        client, started, github, manual_project, retry_now, monkeypatch):
+    """Review round 1 nit: after Unpause, blocked reviews must not wait another 10 minutes."""
+    monkeypatch.setattr(review, "_blocked_swept_at", None)
+    t, _ = _blocked_by_review(manual_project)
+    client.post("/api/automation/pause", json={"paused": True})
+    try:
+        assert client.portal.call(review.sweep_blocked_reviews, main._store) == []
+    finally:
+        client.post("/api/automation/pause", json={"paused": False})
+    assert t.id in client.portal.call(review.sweep_blocked_reviews, main._store)
+    assert _status(t) == "testing"
 
 
 def test_review_sweep_runs_both_sweeps(client, started, github, auto_project, manual_project,

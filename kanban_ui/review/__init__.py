@@ -246,17 +246,20 @@ BLOCKED_SWEEP_EVERY = 10 * 60
 BLOCKED_HISTORY = 60  # newest history rows read per card
 RETRY_NOTE = "review: retrying after a transient failure"
 GAVE_UP_NOTE = "review: still failing after automatic retries"
+AUTO_OFF_NOTE = "review: not retried, Auto-merge is off"
 
 _blocked_swept_at: float | None = None
 
 
-def _review_block(task: Any) -> tuple[str, int, bool] | None:
-    """``(reason, retries, gave_up)`` when the review moved ``task`` into Blocked last.
+def _review_block(task: Any) -> tuple[str, int, bool, str | None] | None:
+    """``(reason, retries, gave_up, stay)`` when the review moved ``task`` into Blocked last.
 
     ``retries`` counts the automatic retries in a row that led here: each one a
     move back to Testing by the review, after a transient block by the review.
     A move by anyone else ends the streak. ``gave_up`` says the give-up comment
-    was already written for this block.
+    (or the Auto-merge-off one) was already written for this block. ``stay`` is the
+    ``moved_at`` of the stay in Testing that ended in this block (the anchor an
+    ``auto`` review records under AUTO_KEY), None when it is not in the history read.
     """
     from kanban_ui.review import core
 
@@ -268,8 +271,11 @@ def _review_block(task: Any) -> tuple[str, int, bool] | None:
         return None
     gave_up = any(
         h.action == "comment" and h.actor == REVIEW_ACTOR and h.id > last.id
-        and (h.comment or "").startswith(GAVE_UP_NOTE)
+        and (h.comment or "").startswith((GAVE_UP_NOTE, AUTO_OFF_NOTE))
         for h in task.history)
+    entries = [h for h in reversed(task.history)
+               if h.action in ("move", "create") and h.to_status and h.id < last.id]
+    stay = entries[0].ts if entries and entries[0].to_status == "testing" else None
     retries, i = 0, 1
     while i < len(moves):
         m = moves[i]
@@ -282,7 +288,7 @@ def _review_block(task: Any) -> tuple[str, int, bool] | None:
                 and before.to_status == "blocked" and core.is_transient_block(before.comment)):
             break
         i += 2
-    return (last.comment or "").strip(), retries, gave_up
+    return (last.comment or "").strip(), retries, gave_up, stay
 
 
 def _age_sec(ts: str) -> float:
@@ -317,18 +323,34 @@ def github_pr_states(urls: list[str]) -> dict[str, tuple[str, int | None]]:
     return out
 
 
-def _review_mode(store: Store, task: Any) -> Literal["button", "auto"]:
-    """``auto`` in an Auto-merge project (keeps the sensitive-files gate), else ``button``."""
-    project = store.get_project(task.project_id)
-    return "auto" if project is not None and project.auto_merge else "button"
+def _blocked_mode(store: Store, task: Any, stay: str | None) -> Literal["button", "auto"]:
+    """The mode of the review that was blocked: ``auto`` when an auto review fired on its stay
+    in Testing (or that stay is unknown: the stricter mode), else ``button``. Read from the
+    run, never from the project's toggle, so a retry cannot turn an auto review into a
+    button one, which has no sensitive-files gate."""
+    if stay is None or store.rule_last_fired(AUTO_KEY, task.id, stay):
+        return "auto"
+    return "button"
 
 
-def _retry_review(store: Store, task: Any, reason: str, retries: int) -> str | None:
-    """Move a transiently blocked card back to Testing and start its review again."""
+def _retry_review(store: Store, task: Any, reason: str, retries: int,
+                  stay: str | None = None) -> str | None:
+    """Move a transiently blocked card back to Testing and start its review again, in the
+    blocked run's own mode."""
     from kanban_store import StatusConflict
 
     cmds = rules_mod._commands
     if (REVIEW_KEY, task.id) in cmds._running or cmds._is_queued(REVIEW_KEY, task.id):
+        return None
+    mode = _blocked_mode(store, task, stay)
+    project = store.get_project(task.project_id)
+    if mode == "auto" and not (project is not None and project.auto_merge):
+        # Auto-merge was turned off after the run started: no unattended merge any more.
+        store.add_comment(
+            task.id,
+            f"{AUTO_OFF_NOTE} ({reason.removeprefix('review: ')}): "
+            "move the card to Testing and click Review & merge to try again",
+            actor=REVIEW_ACTOR)
         return None
     runs = store.command_runs(REVIEW_KEY, task.id)
     if retries >= MAX_AUTO_RETRIES or runs >= REVIEW_MAX_RUNS:
@@ -347,7 +369,6 @@ def _retry_review(store: Store, task: Any, reason: str, retries: int) -> str | N
                     f"attempt {retries + 1} of {MAX_AUTO_RETRIES}")
     except StatusConflict:
         return None  # someone moved it meanwhile
-    mode = _review_mode(store, moved)
     result = submit_review(store, moved, mode)
     if mode == "auto":
         # This stay in Testing is reviewed: the GitHub CI sweep must not start another.
@@ -384,9 +405,9 @@ async def sweep_blocked_reviews(store: Store, *, force: bool = False) -> list[st
         if (not force and _blocked_swept_at is not None
                 and now - _blocked_swept_at < BLOCKED_SWEEP_EVERY):
             return []
-        _blocked_swept_at = now
         if rules_mod._status.get("paused"):
-            return []
+            return []  # before the stamp: after Unpause, the next pass runs at once
+        _blocked_swept_at = now
         cands = []
         for task in store.list_tasks(status="blocked"):
             url = pr_url_for(store, task)
@@ -400,7 +421,7 @@ async def sweep_blocked_reviews(store: Store, *, force: bool = False) -> list[st
             return []
         states = await asyncio.to_thread(github_pr_states, sorted({u for _, u, _ in cands}))
         moved = []
-        for task, url, (reason, retries, gave_up) in cands:
+        for task, url, (reason, retries, gave_up, stay) in cands:
             if url not in states:
                 continue  # GitHub did not answer: fail closed
             state, number = states[url]
@@ -411,7 +432,7 @@ async def sweep_blocked_reviews(store: Store, *, force: bool = False) -> list[st
             if (state != "OPEN" or gave_up or not core.is_transient_block(reason)
                     or _age_sec(task.moved_at) < RETRY_AFTER_SEC):
                 continue
-            if _retry_review(store, task, reason, retries) is not None:
+            if _retry_review(store, task, reason, retries, stay) is not None:
                 moved.append(task.id)
         return moved
     except Exception:  # noqa: BLE001 — a trigger must never break its caller
