@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+### Fixed
+
+- **The autopilot recovers after a super.engineering restart or a connection
+  failure.** A restart gives every worker a new id, and the sync only knew the
+  one saved when the worker started: it saw the worker as gone and never
+  delivered the answers to its questions, so the card sat in In progress. The
+  sync now finds the worker again (the only claude agent in the card's own
+  worktree; never a guess when there are several) and saves its new `target`
+  in the slot. The worktree cleanup was also one-shot: a worktree closed while
+  its card was Blocked, or whose cleanup failed, was kept forever even after
+  the card reached Done with its PR merged. Such entries are now checked again
+  every hour (`cleanup_checked`): deleted once the card is Done, its PR merged
+  and the checkout clean, and a failed cleanup is retried. A check that changes
+  nothing posts no comment.
+
 ### Changed
 
 - **The main agent starts fresh every few ticks.** kanban-main's conversation

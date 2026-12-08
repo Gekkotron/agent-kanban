@@ -636,3 +636,110 @@ class ReconcileTests(RunnerBase):
                 mock.patch.object(kanban_slots, "release_finished",
                                   lambda task, state_dir: [("p", "T-1", "done"), ("q", "T-2", "blocked")]):
             self.assertEqual(S.run_sync(), "synced 1 card(s); released T-1 (done), T-2 (blocked)")
+
+
+def _se_with(agents):
+    se = kanban_sync.Se()
+    se._run = lambda *a: {"response": {"agents": agents}}
+    return se
+
+
+def _ag(tid, provider="claude", state="idle"):
+    return {"stable_target_id": tid, "provider_key": provider, "state": state}
+
+
+class SeAgentMatchTests(unittest.TestCase):
+    def test_stale_target_falls_back_to_the_only_claude_agent(self):
+        se = _se_with([_ag("terminal:new"), _ag("terminal:sh", provider="shell")])
+        self.assertEqual(se.agent("/w", "terminal:old")["stable_target_id"], "terminal:new")
+
+    def test_stale_target_with_two_claude_agents_is_none(self):
+        se = _se_with([_ag("terminal:a"), _ag("terminal:b")])
+        self.assertIsNone(se.agent("/w", "terminal:old"))
+
+    def test_stale_target_with_no_agents_is_none(self):
+        self.assertIsNone(_se_with([]).agent("/w", "terminal:old"))
+        self.assertIsNone(_se_with([_ag("terminal:sh", provider="shell")]).agent("/w", "terminal:old"))
+
+    def test_exact_match_wins_among_several_agents(self):
+        se = _se_with([_ag("terminal:a"), _ag("terminal:old"), _ag("terminal:b")])
+        self.assertEqual(se.agent("/w", "terminal:old")["stable_target_id"], "terminal:old")
+
+    def test_no_target_keeps_first_claude_agent(self):
+        se = _se_with([_ag("terminal:sh", provider="shell"), _ag("terminal:a"), _ag("terminal:b")])
+        self.assertEqual(se.agent("/w", None)["stable_target_id"], "terminal:a")
+
+
+class RefoundSe(FakeSe):
+    """Worker resumed after a restart: it only answers to the new id."""
+
+    def __init__(self, new_id, texts=None):
+        super().__init__(["idle"], texts)
+        self.new_id = new_id
+        self.read_ids = []
+
+    def agent(self, worktree, target):
+        return {"state": "idle", "stable_target_id": self.new_id}
+
+    def last_text(self, worktree, target_id):
+        self.read_ids.append(target_id)
+        return super().last_text(worktree, target_id)
+
+
+class RefoundTests(RunnerBase):
+    def state_file(self):
+        with open(os.path.join(self.dir, "p-main-agent-state.json")) as f:
+            return json.load(f)
+
+    def test_relay_works_and_target_is_rewritten(self):
+        entry = {"worktree": "/w/feat-x", "target": "terminal:old", "state": "running"}
+        self.write_state({"T-1": entry})
+        board = FakeBoard()
+        self.run_it(board, RefoundSe("terminal:new"))
+        self.assertEqual(self.state_file()["T-1"]["target"], "terminal:new")
+        self.assertEqual(self.state_file()["T-1"]["state"], "running")
+        self.assertEqual(board.puts[0][1]["state"], "question")
+        board.hist["T-1"] = HIST
+        board.comments.clear()
+        se = RefoundSe("terminal:new")
+        self.run_it(board, se)
+        self.assertEqual(len(se.sent), 1)
+        self.assertEqual(board.comments, [("T-1", "↪ sent to the worker")])
+
+    def test_stale_target_relays_in_a_single_pass_too(self):
+        self.write_state({"T-1": {"worktree": "/w/feat-x", "target": "terminal:old"}})
+        board = FakeBoard()
+        self.run_it(board, RefoundSe("terminal:new"))
+        board.hist["T-1"] = HIST
+        self.write_state({"T-1": {"worktree": "/w/feat-x", "target": "terminal:old"}})
+        se = RefoundSe("terminal:new")
+        self.run_it(board, se)
+        self.assertEqual(len(se.sent), 1)
+        self.assertEqual(set(se.read_ids), {"terminal:new"})
+
+    def test_not_rewritten_when_entry_changed_meanwhile(self):
+        path = os.path.join(self.dir, "p-main-agent-state.json")
+        self.write_state({"T-1": {"worktree": "/w/feat-x", "target": "terminal:mine"}})
+        kanban_sync._remember_target(path, self.dir, "T-1",
+                                     {"worktree": "/w/feat-x", "target": "terminal:old"},
+                                     "terminal:new")
+        self.assertEqual(self.state_file()["T-1"]["target"], "terminal:mine")
+        self.write_state({"T-1": {"worktree": "/w/other", "target": "terminal:old"}})
+        kanban_sync._remember_target(path, self.dir, "T-1",
+                                     {"worktree": "/w/feat-x", "target": "terminal:old"},
+                                     "terminal:new")
+        self.assertEqual(self.state_file()["T-1"]["target"], "terminal:old")
+
+    def test_persist_failure_never_breaks_the_pass(self):
+        self.write_state({"T-1": {"worktree": "/w/feat-x", "target": "terminal:old"}})
+        board = FakeBoard()
+        with mock.patch("kanban_ui.autopilot.slots.save", side_effect=OSError("disk")):
+            n = self.run_it(board, RefoundSe("terminal:new"))
+        self.assertEqual(n, 1)
+        self.assertEqual(board.puts[0][1]["state"], "question")
+
+    def test_matching_target_is_not_rewritten(self):
+        self.write_state({"T-1": {"worktree": "/w/feat-x", "target": "terminal:abc"}})
+        with mock.patch("kanban_ui.autopilot.slots.save") as save:
+            self.run_it(FakeBoard(), FakeSe(["idle"], [QTEXT]))
+        save.assert_not_called()

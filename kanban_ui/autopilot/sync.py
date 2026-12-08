@@ -258,17 +258,23 @@ class Se:
         return True
 
     def agent(self, worktree, target):
+        """The worker agent in `worktree`: the one with id `target`, else the claude agent.
+
+        super.engineering ids expire when the app restarts (the conversation resumes in a new
+        terminal). Each card has its own worktree, so a target that matches nothing falls back to
+        the worktree's claude agent, but only when it is the sole one: never a guess.
+        """
         data = self._run("agents", "list", "--worktree", worktree)
         if data is None:
             return None
         agents = (data.get("response") or {}).get("agents") or []
+        claude = [a for a in agents if a.get("provider_key") == "claude"]
+        if not target:
+            return claude[0] if claude else None
         for a in agents:
-            if target:
-                if a.get("stable_target_id") == target:
-                    return a
-            elif a.get("provider_key") == "claude":
+            if a.get("stable_target_id") == target:
                 return a
-        return None
+        return claude[0] if len(claude) == 1 else None
 
     def last_text(self, worktree, target_id):
         data = self._run("agent", "read", "--worktree", worktree, "--to", "id:" + target_id,
@@ -340,12 +346,30 @@ def _save_memo(path, memos):
 
 
 def _tracked(state_dir):
+    """{card_id: (state file path, entry)} for every slot entry that has a worktree."""
     out = {}
     for p in sorted(glob.glob(os.path.join(state_dir, "*-main-agent-state.json"))):
         for cid, e in _load_json(p, {}).items():
             if isinstance(e, dict) and e.get("worktree"):
-                out[cid] = e
+                out[cid] = (p, e)
     return out
+
+
+def _remember_target(path, state_dir, cid, entry, new):
+    """Write the re-found worker's id into its slot entry, unless the entry changed meanwhile."""
+    from kanban_ui.autopilot import slots  # slots imports this module
+    old = entry.get("target")
+    try:
+        with slots.locked(state_dir):
+            data = slots.load(path)
+            cur = data.get(cid)
+            if (isinstance(cur, dict) and cur.get("worktree") == entry.get("worktree")
+                    and cur.get("target") == old):
+                cur["target"] = new
+                slots.save(path, data)
+                log.info(f"kanban-sync: {cid}: worker re-found after a restart ({old} -> {new})")
+    except Exception as e:  # noqa: BLE001  the next pass retries
+        log.warning(f"kanban-sync: {cid}: cannot save the new worker id: {type(e).__name__}: {e}")
 
 
 def _is_pr_url(value):
@@ -365,7 +389,7 @@ def _pr_url(entry, card, gh):
     return None
 
 
-def _process(cid, entry, memo, board, se, gh, now, checkpoint):
+def _process(cid, entry, memo, board, se, gh, now, checkpoint, refound=None):
     """Returns (Actions, handled). handled False means the card is skipped untouched."""
     card = board.task(cid)
     status = card.get("status")
@@ -379,6 +403,11 @@ def _process(cid, entry, memo, board, se, gh, now, checkpoint):
 
     target = entry.get("target")
     agent = se.agent(wt, target)
+    new_id = (agent or {}).get("stable_target_id")
+    if target and new_id and new_id != target:
+        if refound:
+            refound(new_id)
+        target = new_id
     text = se.last_text(wt, (agent or {}).get("stable_target_id") or target) if agent else None
     state = worker_state(agent, text)
     question = extract_question(text) if state == "question" else None
@@ -428,14 +457,17 @@ def run_once(cfg, board, se, gh, memo_path, now, notify=log.info):
     except Exception as e:  # noqa: BLE001
         log.warning(f"kanban-sync: cannot read state: {e}")
         return 0
-    for cid, entry in entries.items():
+    for cid, (path, entry) in entries.items():
         try:
             memo = memos.get(cid, {})
             def checkpoint(fields, cid=cid):
                 memos[cid] = dict(memos.get(cid, {}), **fields)
                 _save_memo(memo_path, memos)
 
-            acts = _process(cid, entry, memo, board, se, gh, now, checkpoint)
+            def refound(new, cid=cid, path=path, entry=entry):
+                _remember_target(path, cfg["state_dir"], cid, entry, new)
+
+            acts = _process(cid, entry, memo, board, se, gh, now, checkpoint, refound)
             if acts is None:
                 continue
             if acts.delete:

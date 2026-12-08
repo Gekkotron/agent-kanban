@@ -76,7 +76,11 @@ results there: the board and the state files already hold them.
    the entry `released_by: kanban-sync`, so most entries are already released when you get here.
    The sync also cleans up each released card's worktree once the card is done, blocked or cancelled. It deletes the worktree
    when the card is Done, its PR is merged and the checkout is clean, and only closes it otherwise. It records the result as
-   `worktree_cleanup` in the entry and comments it on the card. Never close or delete a worker's worktree yourself.
+   `worktree_cleanup` in the entry and comments it on the card. A `closed` or `failed` result is checked again every hour
+   (`cleanup_checked`), so a card that reaches Done with its PR merged later still gets its worktree deleted.
+   Never close or delete a worker's worktree yourself. After a super.engineering restart a worker comes back with a new
+   target id: the sync re-finds it in the card's worktree and rewrites the entry's `target`, so read `target` again
+   before you message a worker.
 3. Run `kanban queue` and take its cards in that order: project priority (project dialog) High > Normal > Low,
    then card priority critical > high > normal > low, then oldest `moved_at`. Skip cards whose row has a `problem`. For each:
    1. `kanban claim <slug> <card>`. Exit 3: skip to the next project's cards (or stop when the total cap is reached).
