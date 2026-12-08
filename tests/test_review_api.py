@@ -345,13 +345,21 @@ class _FakeGh:
             raise RuntimeError("gh pr checks failed (rc=1): network exploded")
         return _CHECKS[ci]
 
+    def pr(self, url):
+        self.github.viewed.append(url)
+        state = self.github.state.get(url, "OPEN")
+        if state == "error":
+            raise RuntimeError("gh pr view failed (rc=1): network exploded")
+        return {"number": int(url.rsplit("/", 1)[1]), "state": state}
+
 
 @pytest.fixture
 def github(monkeypatch):
-    """Fake GitHub: ``github.ci[url] = "success" | "failure" | "pending" | "none" | "error"``."""
+    """Fake GitHub: ``github.ci[url] = "success" | "failure" | "pending" | "none" | "error"``,
+    ``github.state[url] = "OPEN" | "MERGED" | "CLOSED" | "error"`` (default OPEN)."""
     from types import SimpleNamespace
 
-    gh = SimpleNamespace(ci={}, asked=[])
+    gh = SimpleNamespace(ci={}, asked=[], state={}, viewed=[])
     monkeypatch.setattr(review, "_github_client", lambda: _FakeGh(gh))
     return gh
 
@@ -434,11 +442,12 @@ def test_github_sweep_skips_ineligible_cards(client, started, github, auto_proje
 def test_github_sweep_does_nothing_while_paused(client, started, github, auto_project):
     t, url = _pr_card(auto_project)
     github.ci[url] = "success"
-    rules_mod._status["paused"] = True
+    # Through rules.json: without that file, the engine's reload on the next event unpauses.
+    client.post("/api/automation/pause", json={"paused": True})
     try:
         assert _sweep(client) == []
     finally:
-        rules_mod._status["paused"] = False
+        client.post("/api/automation/pause", json={"paused": False})
     assert url not in github.asked and _mine(started, t) == []
 
 
@@ -500,3 +509,199 @@ def test_github_client_failure_is_fail_closed(client, started, auto_project):
     t, _ = _pr_card(auto_project)
     assert t.id not in _sweep(client)
     assert _mine(started, t) == []
+
+
+# ---- retry of a review blocked by a transient failure ----------------------
+
+TIMED_OUT = "review: claude timed out"
+
+
+@pytest.fixture
+def retry_now(monkeypatch):
+    """No waiting period before a retry."""
+    monkeypatch.setattr(review, "RETRY_AFTER_SEC", 0)
+
+
+@pytest.fixture(autouse=True)
+def _blocked_cards_do_not_leak(request):
+    """A card a test leaves Blocked must not be retried by the next test's sweep."""
+    yield
+    if "client" not in request.fixturenames:
+        return
+    rules_mod._commands._queues.pop(REVIEW_KEY, None)
+    for t in main._store.list_tasks(status="blocked"):
+        main._store.archive_task(t.id)
+    wait_until(lambda: main._feed.cursor == main._store.max_history_id())
+
+
+def _blocked_by_review(pid, reason=TIMED_OUT, actor="agent:review"):
+    t, url = _pr_card(pid)
+    main._store.move_task(t.id, "blocked", actor=actor, comment=reason, expected_from="testing")
+    return t, url
+
+
+def _block_again(t, reason=TIMED_OUT):
+    main._store.move_task(t.id, "blocked", actor="agent:review", comment=reason,
+                          expected_from="testing")
+
+
+def _sweep_blocked(client):
+    return client.portal.call(lambda: review.sweep_blocked_reviews(main._store, force=True))
+
+
+def _status(t):
+    return main._store.get_task(t.id, history_limit=0).status
+
+
+def _notes(t):
+    return [h.comment or "" for h in main._store.get_task(t.id).history]
+
+
+@pytest.fixture
+def manual_project(client):
+    pid = f"rvm{next(_pids)}"
+    main._store.create_project(pid, pid.upper())
+    return pid
+
+
+def test_transient_block_is_retried(client, started, github, manual_project, retry_now):
+    t, _ = _blocked_by_review(manual_project)
+    assert t.id in _sweep_blocked(client)
+    assert _status(t) == "testing"
+    assert [j["args"][-2:] for j in _mine(started, t)] == [[t.id, "button"]]
+    last = main._store.get_task(t.id).history[-1]
+    assert last.actor == "agent:review" and last.from_status == "blocked"
+    assert "claude timed out" in last.comment and "attempt 1 of 2" in last.comment
+
+
+def test_unavailable_claude_is_transient_too(client, started, github, manual_project, retry_now):
+    t, _ = _blocked_by_review(manual_project, "review: claude CLI not found")
+    _sweep_blocked(client)
+    assert _status(t) == "testing" and len(_mine(started, t)) == 1
+
+
+def test_retry_in_auto_project_is_an_auto_review(client, started, github, auto_project, retry_now):
+    t, _ = _blocked_by_review(auto_project)
+    _sweep_blocked(client)
+    assert [j["args"][-2:] for j in _mine(started, t)] == [[t.id, "auto"]]
+    moved_at = main._store.get_task(t.id, history_limit=0).moved_at
+    # The GitHub CI sweep must not start a second auto review for this stay.
+    assert main._store.rule_last_fired(AUTO_KEY, t.id, moved_at) is not None
+
+
+def test_fresh_transient_block_waits(client, started, github, manual_project):
+    t, _ = _blocked_by_review(manual_project)
+    _sweep_blocked(client)
+    assert _status(t) == "blocked" and _mine(started, t) == []
+
+
+def test_retries_are_capped_then_left_blocked_with_a_comment(
+        client, started, github, manual_project, retry_now):
+    t, _ = _blocked_by_review(manual_project)
+    for attempt in (1, 2):
+        _sweep_blocked(client)
+        assert _status(t) == "testing", attempt
+        _finish(started)
+        _block_again(t)
+    _sweep_blocked(client)
+    assert _status(t) == "blocked" and _mine(started, t) == []
+    gave_up = [n for n in _notes(t) if "automatic retries" in n]
+    assert len(gave_up) == 1 and "Review & merge" in gave_up[0]
+    _sweep_blocked(client)
+    assert len([n for n in _notes(t) if "automatic retries" in n]) == 1  # said once
+
+
+def test_a_person_unblocking_starts_a_fresh_retry_budget(
+        client, started, github, manual_project, retry_now):
+    t, _ = _blocked_by_review(manual_project)
+    for _ in (1, 2):
+        _sweep_blocked(client)
+        _finish(started)
+        _block_again(t)
+    main._store.move_task(t.id, "testing", actor="user", expected_from="blocked")
+    _block_again(t)
+    _sweep_blocked(client)
+    assert _status(t) == "testing" and len(_mine(started, t)) == 1
+
+
+def test_no_retry_without_review_runs_left(client, started, github, manual_project, retry_now):
+    t, _ = _blocked_by_review(manual_project)
+    main._store.bump_command_runs(REVIEW_KEY, t.id, review.REVIEW_MAX_RUNS)
+    _sweep_blocked(client)
+    assert _status(t) == "blocked" and _mine(started, t) == []
+    assert any("automatic retries" in n or "runs" in n for n in _notes(t)[-1:])
+
+
+@pytest.mark.parametrize("reason", [
+    "review: still not clean after 2 fix rounds:\nmerge conflicts with main",
+    "review: merge refused: not mergeable",
+    "review: could not read the review verdict: no structured_output",
+    "review: PR #3 was closed without merging",
+])
+def test_real_blocks_are_never_retried(client, started, github, manual_project, retry_now, reason):
+    t, _ = _blocked_by_review(manual_project, reason)
+    _sweep_blocked(client)
+    assert _status(t) == "blocked" and _mine(started, t) == []
+    assert _notes(t)[-1] == reason
+
+
+def test_blocks_by_someone_else_are_left_alone(client, started, github, manual_project, retry_now):
+    t, url = _blocked_by_review(manual_project, actor="claude:T-1")
+    github.state[url] = "MERGED"
+    _sweep_blocked(client)
+    assert _status(t) == "blocked" and _mine(started, t) == []
+    assert url not in github.viewed
+
+
+@pytest.mark.parametrize("reason", [TIMED_OUT, "review: merge refused: not mergeable"])
+def test_blocked_card_with_merged_pr_moves_to_done(client, started, github, manual_project, reason):
+    t, url = _blocked_by_review(manual_project, reason)
+    github.state[url] = "MERGED"
+    assert t.id in _sweep_blocked(client)
+    assert _status(t) == "done" and _mine(started, t) == []
+    last = main._store.get_task(t.id).history[-1]
+    assert last.actor == "agent:review" and last.comment == f"✅ PR #{url.rsplit('/', 1)[1]} was already merged"
+
+
+@pytest.mark.parametrize("state", ["CLOSED", "error"])
+def test_closed_pr_or_github_error_moves_nothing(client, started, github, manual_project, retry_now, state):
+    t, url = _blocked_by_review(manual_project)
+    github.state[url] = state
+    assert t.id not in _sweep_blocked(client)
+    assert _status(t) == "blocked" and _mine(started, t) == []
+
+
+def test_blocked_sweep_does_nothing_while_paused(client, started, github, manual_project, retry_now):
+    t, url = _blocked_by_review(manual_project)
+    # Through rules.json: without that file, the engine's reload on the next event unpauses.
+    client.post("/api/automation/pause", json={"paused": True})
+    try:
+        assert _sweep_blocked(client) == []
+    finally:
+        client.post("/api/automation/pause", json={"paused": False})
+    assert _status(t) == "blocked" and url not in github.viewed
+
+
+def test_blocked_sweep_is_throttled(client, started, github, manual_project, retry_now, monkeypatch):
+    monkeypatch.setattr(review, "_blocked_swept_at", None)
+    t, _ = _blocked_by_review(manual_project)
+    t2, _ = _blocked_by_review(manual_project)
+    client.portal.call(review.sweep_blocked_reviews, main._store)
+    assert _status(t) == "testing"
+    client.portal.call(review.sweep_blocked_reviews, main._store)
+    assert _status(t2) == "testing"  # both handled by the first pass
+    github.viewed.clear()
+    _block_again(t)
+    client.portal.call(review.sweep_blocked_reviews, main._store)
+    assert github.viewed == [] and _status(t) == "blocked"
+
+
+def test_review_sweep_runs_both_sweeps(client, started, github, auto_project, manual_project,
+                                       retry_now, monkeypatch):
+    monkeypatch.setattr(review, "_blocked_swept_at", None)
+    green, green_url = _pr_card(auto_project)
+    github.ci[green_url] = "success"
+    blocked, _ = _blocked_by_review(manual_project)
+    client.portal.call(review.review_sweep, main._store)
+    assert len(_mine(started, green)) == 1
+    assert _status(blocked) == "testing"

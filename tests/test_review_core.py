@@ -111,3 +111,14 @@ def test_schema_and_prompt():
     assert json.loads(json.dumps(VERDICT_SCHEMA)) == VERDICT_SCHEMA
     p = review_prompt("https://github.com/o/r/pull/7", 7)
     assert "https://github.com/o/r/pull/7" in p and "`gh pr diff 7`" in p
+
+
+def test_is_transient_block():
+    from kanban_ui.review.core import is_transient_block
+
+    for reason in ("review: claude timed out", "review: claude CLI not found"):
+        assert is_transient_block(reason), reason
+    for reason in (None, "", "review: merge refused: claude timed out",
+                   "review: still not clean after 2 fix rounds:\nx",
+                   "review: could not read the review verdict: no structured_output"):
+        assert not is_transient_block(reason), reason

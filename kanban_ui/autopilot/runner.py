@@ -4,8 +4,10 @@ Both functions are blocking (they shell out), so they run in worker threads. Whi
 switch (``autopilot_enabled`` setting) is off, neither is ever called.
 
 On the same one-minute cadence, the auto-review sweep reads the GitHub CI of Testing
-cards in Auto-merge projects (``kanban_ui.review.sweep_github_ci``). It runs whatever the
-switch says: Auto-merge is a project's own opt-in, and the sweep honours Pause itself.
+cards in Auto-merge projects (``kanban_ui.review.sweep_github_ci``), and every ten minutes
+the Blocked cards the review blocked are settled (``sweep_blocked_reviews``: a merged PR
+goes to Done, a transient Claude failure is retried). It runs whatever the switch says:
+Auto-merge is a project's own opt-in, and the sweeps honour Pause themselves.
 """
 from __future__ import annotations
 
@@ -19,7 +21,7 @@ from kanban_ui import live
 from kanban_ui.automation import rules as rules_mod
 from kanban_ui.autopilot.sync import run_sync
 from kanban_ui.autopilot.tick import last_main, run_tick
-from kanban_ui.review import sweep_github_ci
+from kanban_ui.review import review_sweep
 
 log = logging.getLogger("kanban.autopilot")
 
@@ -39,7 +41,7 @@ def _blank() -> dict:
 class AutopilotRunner:
     def __init__(self, store, *, tick_fn: Callable[..., str] = run_tick,
                  sync_fn: Callable[[], str] = run_sync,
-                 review_fn: Callable[[Any], Awaitable[Any]] = sweep_github_ci,
+                 review_fn: Callable[[Any], Awaitable[Any]] = review_sweep,
                  tick_every: float = 3600.0, sync_every: float = 60.0) -> None:
         self._store = store
         self._tick_fn = tick_fn

@@ -397,7 +397,7 @@ def run(task_id: str, mode: str, *, board, gh, git, claude, clock, run_dir: Path
             r.block(f"review: {e}")
             return 0
         except ClaudeTimeout:
-            r.block("review: claude timed out")
+            r.block(core.CLAUDE_TIMED_OUT)
             return 0
         except Exception as e:
             log.exception("runner crashed")

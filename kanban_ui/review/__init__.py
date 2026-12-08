@@ -10,6 +10,8 @@ import asyncio
 import logging
 import os
 import sys
+import time
+from datetime import UTC, datetime
 from typing import Any, Literal
 
 from kanban_store import Store
@@ -21,6 +23,7 @@ log = logging.getLogger("kanban.review")
 REVIEW_KEY = "builtin:review"
 AUTO_KEY = "builtin:review-auto"
 REVIEW_MAX_RUNS = 3
+REVIEW_ACTOR = "agent:review"  # the runner's X-Kanban-Actor (adapters.Board)
 
 
 def _board_url() -> str:
@@ -226,3 +229,197 @@ def check_github_soon(store: Store, task_id: str) -> None:
         sweep_github_ci(store, task_id), name=f"auto-review-ci-{task_id}")
     _checks.add(t)
     t.add_done_callback(_checks.discard)
+
+
+# ---- retry of a review blocked by a transient failure ----------------------
+#
+# The runner blocks a card when Claude itself failed (timed out, CLI missing),
+# and nothing else would ever try again. Every BLOCKED_SWEEP_EVERY, the board
+# looks at the Blocked cards the review blocked: a PR merged meanwhile moves
+# the card to Done; a transient block at least RETRY_AFTER_SEC old is retried,
+# MAX_AUTO_RETRIES times in a row at most. Real blocks (conflicts, findings,
+# a refused merge) are never retried.
+
+MAX_AUTO_RETRIES = 2
+RETRY_AFTER_SEC = 15 * 60
+BLOCKED_SWEEP_EVERY = 10 * 60
+BLOCKED_HISTORY = 60  # newest history rows read per card
+RETRY_NOTE = "review: retrying after a transient failure"
+GAVE_UP_NOTE = "review: still failing after automatic retries"
+
+_blocked_swept_at: float | None = None
+
+
+def _review_block(task: Any) -> tuple[str, int, bool] | None:
+    """``(reason, retries, gave_up)`` when the review moved ``task`` into Blocked last.
+
+    ``retries`` counts the automatic retries in a row that led here: each one a
+    move back to Testing by the review, after a transient block by the review.
+    A move by anyone else ends the streak. ``gave_up`` says the give-up comment
+    was already written for this block.
+    """
+    from kanban_ui.review import core
+
+    moves = [h for h in reversed(task.history) if h.action == "move"]
+    if not moves:
+        return None
+    last = moves[0]
+    if last.to_status != "blocked" or last.actor != REVIEW_ACTOR:
+        return None
+    gave_up = any(
+        h.action == "comment" and h.actor == REVIEW_ACTOR and h.id > last.id
+        and (h.comment or "").startswith(GAVE_UP_NOTE)
+        for h in task.history)
+    retries, i = 0, 1
+    while i < len(moves):
+        m = moves[i]
+        if not (m.actor == REVIEW_ACTOR and m.from_status == "blocked"
+                and m.to_status == "testing" and (m.comment or "").startswith(RETRY_NOTE)):
+            break
+        retries += 1
+        before = moves[i + 1] if i + 1 < len(moves) else None
+        if not (before is not None and before.actor == REVIEW_ACTOR
+                and before.to_status == "blocked" and core.is_transient_block(before.comment)):
+            break
+        i += 2
+    return (last.comment or "").strip(), retries, gave_up
+
+
+def _age_sec(ts: str) -> float:
+    try:
+        moved = datetime.fromisoformat(ts)
+    except (TypeError, ValueError):
+        return 0.0
+    if moved.tzinfo is None:
+        moved = moved.replace(tzinfo=UTC)
+    return (datetime.now(UTC) - moved).total_seconds()
+
+
+def github_pr_states(urls: list[str]) -> dict[str, tuple[str, int | None]]:
+    """``url -> (state, number)`` read from GitHub; a URL that failed is left out.
+
+    Blocking (runs ``gh``): call it from a worker thread.
+    """
+    out: dict[str, tuple[str, int | None]] = {}
+    if not urls:
+        return out
+    try:
+        gh = _github_client()
+    except Exception as e:  # noqa: BLE001 — no gh, no token: nothing moves
+        log.warning("blocked reviews: no gh client: %s", e)
+        return out
+    for url in urls:
+        try:
+            pr = gh.pr(url)
+            out[url] = (str(pr.get("state") or ""), pr.get("number"))
+        except Exception as e:  # noqa: BLE001
+            log.warning("blocked reviews: gh pr view %s failed: %s", url, e)
+    return out
+
+
+def _review_mode(store: Store, task: Any) -> Literal["button", "auto"]:
+    """``auto`` in an Auto-merge project (keeps the sensitive-files gate), else ``button``."""
+    project = store.get_project(task.project_id)
+    return "auto" if project is not None and project.auto_merge else "button"
+
+
+def _retry_review(store: Store, task: Any, reason: str, retries: int) -> str | None:
+    """Move a transiently blocked card back to Testing and start its review again."""
+    from kanban_store import StatusConflict
+
+    cmds = rules_mod._commands
+    if (REVIEW_KEY, task.id) in cmds._running or cmds._is_queued(REVIEW_KEY, task.id):
+        return None
+    runs = store.command_runs(REVIEW_KEY, task.id)
+    if retries >= MAX_AUTO_RETRIES or runs >= REVIEW_MAX_RUNS:
+        why = (f"{retries} retries" if retries >= MAX_AUTO_RETRIES
+               else f"{runs} review runs used")
+        store.add_comment(
+            task.id,
+            f"{GAVE_UP_NOTE} ({reason.removeprefix('review: ')}, {why}): "
+            "move the card to Testing and click Review & merge to try again",
+            actor=REVIEW_ACTOR)
+        return None
+    try:
+        moved = store.move_task(
+            task.id, "testing", actor=REVIEW_ACTOR, expected_from="blocked",
+            comment=f"{RETRY_NOTE} ({reason.removeprefix('review: ')}), "
+                    f"attempt {retries + 1} of {MAX_AUTO_RETRIES}")
+    except StatusConflict:
+        return None  # someone moved it meanwhile
+    mode = _review_mode(store, moved)
+    result = submit_review(store, moved, mode)
+    if mode == "auto":
+        # This stay in Testing is reviewed: the GitHub CI sweep must not start another.
+        store.record_rule_firing(AUTO_KEY, moved.id, moved.moved_at)
+    return result
+
+
+def _merged_to_done(store: Store, task: Any, number: int | None) -> bool:
+    from kanban_store import StatusConflict
+
+    try:
+        store.move_task(task.id, "done", actor=REVIEW_ACTOR, expected_from="blocked",
+                        comment=f"✅ PR #{number} was already merged")
+        return True
+    except StatusConflict:
+        return False
+
+
+async def sweep_blocked_reviews(store: Store, *, force: bool = False) -> list[str]:
+    """Settle the Blocked cards the review blocked; returns the ids of the cards it moved.
+
+    A card whose PR is merged moves to Done. A transient block (``core.TRANSIENT_BLOCKS``)
+    at least ``RETRY_AFTER_SEC`` old, on an open PR, goes back to Testing with its review
+    started again, at most ``MAX_AUTO_RETRIES`` times in a row; then one comment says so
+    and the card stays Blocked. Runs at most every ``BLOCKED_SWEEP_EVERY`` unless
+    ``force``. Honours Pause. Must run on the event loop; ``gh`` runs in a worker thread.
+    Never raises.
+    """
+    global _blocked_swept_at
+    try:
+        from kanban_ui.review import core
+
+        now = time.monotonic()
+        if (not force and _blocked_swept_at is not None
+                and now - _blocked_swept_at < BLOCKED_SWEEP_EVERY):
+            return []
+        _blocked_swept_at = now
+        if rules_mod._status.get("paused"):
+            return []
+        cands = []
+        for task in store.list_tasks(status="blocked"):
+            url = pr_url_for(store, task)
+            if not url:
+                continue
+            full = store.get_task(task.id, history_limit=BLOCKED_HISTORY)
+            block = _review_block(full) if full is not None else None
+            if block is not None:
+                cands.append((full, url, block))
+        if not cands:
+            return []
+        states = await asyncio.to_thread(github_pr_states, sorted({u for _, u, _ in cands}))
+        moved = []
+        for task, url, (reason, retries, gave_up) in cands:
+            if url not in states:
+                continue  # GitHub did not answer: fail closed
+            state, number = states[url]
+            if state == "MERGED":
+                if _merged_to_done(store, task, number):
+                    moved.append(task.id)
+                continue
+            if (state != "OPEN" or gave_up or not core.is_transient_block(reason)
+                    or _age_sec(task.moved_at) < RETRY_AFTER_SEC):
+                continue
+            if _retry_review(store, task, reason, retries) is not None:
+                moved.append(task.id)
+        return moved
+    except Exception:  # noqa: BLE001 — a trigger must never break its caller
+        log.exception("blocked review sweep failed")
+        return []
+
+
+async def review_sweep(store: Store) -> list[str]:
+    """The autopilot's review loop: GitHub CI of Testing cards, then the blocked reviews."""
+    started = await sweep_github_ci(store)
+    return started + await sweep_blocked_reviews(store)

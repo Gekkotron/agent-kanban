@@ -245,10 +245,10 @@ async def test_review_sweep_failure_does_not_stop_the_loop(store):
 
 
 @pytest.mark.asyncio
-async def test_review_sweep_defaults_to_the_github_ci_sweep(store):
+async def test_review_sweep_defaults_to_the_review_sweep(store):
     from kanban_ui import review
 
-    assert AutopilotRunner(store)._review_fn is review.sweep_github_ci
+    assert AutopilotRunner(store)._review_fn is review.review_sweep
 
 
 @pytest.mark.asyncio
