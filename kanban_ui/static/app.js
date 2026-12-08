@@ -1725,7 +1725,8 @@ function renderAutopilot() {
   if (!st) return;
   $("#s-autopilot-tick-text").textContent = autopilotLine(st.tick);
   $("#s-autopilot-sync-text").textContent = autopilotLine(st.sync);
-  const errs = [st.tick && st.tick.last_error, st.sync && st.sync.last_error].filter(Boolean);
+  $("#s-autopilot-check-text").textContent = autopilotLine(st.check);
+  const errs = [st.tick, st.sync, st.check].map((p) => p && p.last_error).filter(Boolean);
   const el = $("#s-autopilot-error");
   el.textContent = errs.join(" · ");
   el.hidden = errs.length === 0;

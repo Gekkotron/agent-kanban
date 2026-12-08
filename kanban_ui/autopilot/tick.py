@@ -1,4 +1,12 @@
-"""The hourly tick: wake the kanban main agent when there is work, open it when it is missing.
+"""The tick: wake the kanban main agent when there is work, open it when it is missing.
+
+Two callers. The hourly tick (``run_tick``) always messages an idle kanban-main. The capacity check
+(``run_check``, every sync period) reads caps, running workers and Approved cards without any model
+call, and runs the same path only when a card is claimable (a free slot overall and a project with
+Approved cards under its own cap) and that picture changed since kanban-main was last told. So a
+raised cap, a released slot or a newly Approved card is picked up within a minute, and a kanban-main
+that chose not to claim is not prompted again every minute. Only the hourly tick counts toward the
+fresh start below and starts one: a busy board can send many checks in an hour.
 
 Port of Kanban/bin/kanban-tick.sh steps 1-2. No lock (the runner prevents overlap) and no startup wait.
 
@@ -27,9 +35,12 @@ from kanban_ui.autopilot import config, slots, sync
 log = logging.getLogger("kanban.autopilot")
 
 _main: dict = {"state": None, "at": None}
-# ticks: sent to kanban-main's current conversation; the board starting counts as a fresh start.
+# ticks: hourly ticks sent to kanban-main's current conversation (capacity-check sends do not count);
+# the board starting counts as a fresh start.
 # cleared: /clear went through but the new conversation has not had its first message yet.
 _fresh: dict = {"ticks": 0, "cleared": False}
+# what kanban-main could claim when it was last sent a tick (see _claim_signature); None: nothing
+_told: dict = {"sig": None}
 # se gives up on a turn start after 10 s (prompt_stalled); must stay under sync.TIMEOUT
 CLEAR_WAIT_MS = 15000
 
@@ -146,7 +157,20 @@ def _notes_path():
     return config.state_dir() / "main-agent-notes.md"
 
 
-def _decide(force, se, summary, notify) -> str:
+def _claim_signature(info: dict) -> tuple | None:
+    """What kanban-main could claim now, or None: the free slots, plus approved/running/cap of each
+    project it can start on that has Approved cards and room under its own cap."""
+    free = info.get("free", 0)
+    rows = tuple((p.get("slug"), p.get("approved", 0), p.get("running", 0), p.get("cap", 0))
+                 for p in info.get("projects", [])
+                 if not p.get("problem") and p.get("approved", 0) > 0
+                 and p.get("running", 0) < p.get("cap", 0))
+    return (free, rows) if free > 0 and rows else None
+
+
+def _decide(force, se, summary, notify, counts_toward_fresh: bool = True) -> str:
+    """`counts_toward_fresh` is False for the capacity check: its sends neither use up the fresh-start
+    budget nor clear the conversation, they only deliver a first message an earlier tick still owes."""
     try:
         info = summary()
     except Exception as e:
@@ -173,13 +197,14 @@ def _decide(force, se, summary, notify) -> str:
         except Exception as e:
             return f"open failed: {e}"
         _fresh.update(ticks=0, cleared=False)
+        _told["sig"] = _claim_signature(info)
         notify(f"{config.LABEL} started ({approved} approved cards).")
         return f"opened {config.LABEL} (approved={approved})"
     if state == "idle":
         counts = f"(approved={approved} running={running} free={free})"
         every = config.fresh_every()
         cleared = _fresh["cleared"]  # an earlier tick cleared the tab but could not send: no second /clear
-        due = not cleared and every > 0 and _fresh["ticks"] >= every
+        due = counts_toward_fresh and not cleared and every > 0 and _fresh["ticks"] >= every
         note = ""
         if due and not _notes_path().exists():
             # the conversation never saved its notes (it predates the notes file, or ignored the ask):
@@ -198,7 +223,11 @@ def _decide(force, se, summary, notify) -> str:
                     cleared = _fresh["cleared"] = True
             if cleared:
                 msg = _read("first-message.md") + "\n\n" + msg
-            if every > 0 and (1 if cleared else _fresh["ticks"] + 1) >= every:
+            if counts_toward_fresh:
+                ticks = 1 if cleared else _fresh["ticks"] + 1
+            else:
+                ticks = 0 if cleared else _fresh["ticks"]
+            if counts_toward_fresh and every > 0 and ticks >= every:
                 msg += "\n\n" + _read("save-notes-message.md")  # this conversation's last tick
             try:
                 se.send(root, config.LABEL, msg)
@@ -219,7 +248,8 @@ def _decide(force, se, summary, notify) -> str:
                 notify(f"Press Enter in the {config.LABEL} tab: a prompt is waiting there.")
                 return f"skip: {config.LABEL} has a prompt waiting, press Enter in its tab"
             return f"send failed: {e}"
-        _fresh.update(ticks=1 if cleared else _fresh["ticks"] + 1, cleared=False)
+        _fresh.update(ticks=ticks, cleared=False)
+        _told["sig"] = _claim_signature(info)
         if cleared:
             return f"fresh start + tick sent {counts}"
         return f"tick sent {counts}{note}"
@@ -230,3 +260,20 @@ def run_tick(force: bool = False, *, se: TickSe | None = None,
              summary: Callable[[], dict] | None = None,
              notify: Callable[[str], None] | None = None) -> str:
     return _decide(force, se or TickSe(), summary or slots.summary, notify or _notify)
+
+
+def run_check(*, se: TickSe | None = None, summary: Callable[[], dict] | None = None,
+              notify: Callable[[str], None] | None = None) -> str:
+    """The capacity check: send a tick only when a card is claimable and that changed since the last
+    tick reached kanban-main. No model call unless it sends."""
+    try:
+        info = (summary or slots.summary)()
+    except Exception as e:
+        return f"skip: board not reachable ({e})"
+    sig = _claim_signature(info)
+    if sig is None:
+        _told["sig"] = None  # the next opening is news, even if it matches an older one
+        return f"nothing to claim (free={info.get('free', 0)})"
+    if sig == _told["sig"]:
+        return f"skip: kanban-main already told (free={sig[0]})"
+    return _decide(False, se or TickSe(), lambda: info, notify or _notify, counts_toward_fresh=False)
