@@ -11,6 +11,7 @@ def _fresh_counter(monkeypatch):
     monkeypatch.setitem(tick._fresh, "ticks", 0)
     monkeypatch.delenv("KANBAN_MAIN_FRESH_EVERY", raising=False)
     monkeypatch.setitem(tick._fresh, "cleared", False)
+    monkeypatch.setitem(tick._told, "sig", None)
 
 
 @pytest.fixture(autouse=True)
@@ -506,3 +507,85 @@ def test_brief_keeps_standing_notes():
     assert "kanban_data/main-agent-notes.md" in brief
     assert "main-agent-notes.md" in first
     assert "a /clear loses nothing" not in brief
+
+
+# ------------------------------------------------------------ capacity check (T-360)
+
+def cap_summ(free=2, projects=(("a", 3, 0, 2, None),)):
+    """projects: (slug, approved, running, cap, problem)."""
+    rows = [{"slug": s, "approved": a, "running": r, "cap": c, "problem": p} for s, a, r, c, p in projects]
+    return lambda: {"projects": rows, "running_total": sum(r["running"] for r in rows), "free": free}
+
+
+def check(se, summary):
+    return tick.run_check(se=se, summary=summary, notify=lambda m: None)
+
+
+def test_check_sends_a_tick_when_a_card_is_claimable():
+    se = FakeSe(state="idle")
+    assert check(se, cap_summ()).startswith("tick sent")
+    assert len(se.sent) == 1
+
+
+@pytest.mark.parametrize("summary", [
+    cap_summ(free=0),                                    # every slot taken
+    cap_summ(projects=(("a", 3, 2, 2, None),)),          # the project is at its own cap
+    cap_summ(projects=(("a", 0, 0, 2, None),)),          # nothing Approved
+    cap_summ(projects=(("a", 3, 0, 2, "no repo"),)),     # a project the autopilot cannot start on
+])
+def test_check_stays_quiet_when_nothing_is_claimable(summary):
+    se = FakeSe(state="idle")
+    assert check(se, summary).startswith("nothing to claim")
+    assert not se.sent and not se.opened
+
+
+def test_check_does_not_repeat_itself_while_nothing_changed():
+    """kanban-main may choose not to claim: it is not prompted again every minute."""
+    se = FakeSe(state="idle")
+    check(se, cap_summ())
+    assert check(se, cap_summ()).startswith("skip: kanban-main already told")
+    assert len(se.sent) == 1
+
+
+def test_check_tells_again_when_capacity_grows():
+    """A raised cap, a released slot, a newly Approved card: each changes the picture."""
+    se = FakeSe(state="idle")
+    check(se, cap_summ(free=2))
+    check(se, cap_summ(free=4))                                   # cap raised / slot released
+    check(se, cap_summ(free=4, projects=(("a", 4, 0, 2, None),)))  # one more card Approved
+    assert len(se.sent) == 3
+
+
+def test_check_tells_again_after_a_full_spell():
+    se = FakeSe(state="idle")
+    check(se, cap_summ())
+    check(se, cap_summ(free=0))  # all slots taken
+    check(se, cap_summ())        # the same opening again is news
+    assert len(se.sent) == 2
+
+
+def test_check_retries_while_kanban_main_is_busy():
+    se = FakeSe(state="working", phase="running")
+    assert check(se, cap_summ()).startswith("skip: kanban-main is working")
+    se.state, se.phase = "idle", None
+    assert check(se, cap_summ()).startswith("tick sent")
+
+
+def test_hourly_tick_counts_as_told():
+    se = FakeSe(state="idle")
+    go(se, cap_summ())
+    assert check(se, cap_summ()).startswith("skip: kanban-main already told")
+    assert len(se.sent) == 1
+
+
+def test_check_opens_a_missing_kanban_main():
+    se = FakeSe(state=None)
+    assert check(se, cap_summ()).startswith("opened")
+    assert se.opened and check(se, cap_summ()).startswith("skip: kanban-main already told")
+
+
+def test_check_board_down():
+    def boom():
+        raise OSError("refused")
+    assert check(FakeSe(state="idle"), boom).startswith("skip: board not reachable")
+
